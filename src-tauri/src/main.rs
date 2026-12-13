@@ -4,6 +4,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod door;
+mod hub;
 
 use serde_json::Value;
 use tauri::{Emitter, Manager, Url, WebviewUrl, WebviewWindowBuilder};
@@ -29,6 +30,42 @@ async fn door_request(
         .map_err(|e| e.to_string())?
 }
 
+/// Whether the person is signed in to the hub, as `spanwireNative.hub.signedIn`.
+#[tauri::command]
+fn hub_signed_in(hub: tauri::State<'_, hub::Hub>) -> bool {
+    hub.signed_in()
+}
+
+/// `spanwireNative.hub.signIn()`: through the system browser; resolves once the app has its tokens.
+#[tauri::command]
+async fn hub_sign_in(hub: tauri::State<'_, hub::Hub>) -> Result<(), String> {
+    let hub = hub.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || hub.sign_in())
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// `spanwireNative.hub.signOut()`.
+#[tauri::command]
+fn hub_sign_out(hub: tauri::State<'_, hub::Hub>) {
+    hub.sign_out()
+}
+
+/// `spanwireNative.hub.request(method, path, body)`: a call to the hub's `/api/v1` with the app's token, which the page
+/// never sees; resolves with `{ status, body }`.
+#[tauri::command]
+async fn hub_request(
+    hub: tauri::State<'_, hub::Hub>,
+    method: String,
+    path: String,
+    body: Option<Value>,
+) -> Result<Value, String> {
+    let hub = hub.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || hub.request(&method, &path, body))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 /// Whether the web view may show this address: only the app's own, bundled pages.
 fn bundled(url: &Url) -> bool {
     match url.scheme() {
@@ -41,7 +78,14 @@ fn bundled(url: &Url) -> bool {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![door_stations, door_request])
+        .invoke_handler(tauri::generate_handler![
+            door_stations,
+            door_request,
+            hub_signed_in,
+            hub_sign_in,
+            hub_sign_out,
+            hub_request
+        ])
         .setup(|app| {
             let handle = app.handle().clone();
             let builder =
@@ -65,6 +109,24 @@ fn main() {
                 .title_bar_style(tauri::TitleBarStyle::Overlay)
                 .hidden_title(true);
             let window = builder.build()?;
+
+            let base =
+                std::env::var("SPANWIRE_HUB_URL").unwrap_or_else(|_| hub::DEFAULT_HUB.into());
+            let (opener, events) = (app.handle().clone(), window.clone());
+            let hub = hub::Hub::new(
+                &base,
+                std::sync::Arc::new(hub::Keychain),
+                move |url| {
+                    opener
+                        .opener()
+                        .open_url(url, None::<&str>)
+                        .map_err(|e| e.to_string())
+                },
+                move |signed_in| {
+                    let _ = events.emit("hub:signed-in", signed_in);
+                },
+            )?;
+            app.manage(hub);
 
             let doors = door::Doors::new(door::default_folder(), move |e| {
                 let _ = match e {
