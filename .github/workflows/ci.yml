@@ -1,0 +1,49 @@
+name: CI
+
+# Everything runs on the Mac runner (runner group "macos"): the app is built with Xcode's toolchain, and GitHub's own
+# runners don't start for the organization. Windows and Linux builds come with those platforms.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Checks
+    runs-on: [self-hosted, macOS, xcode]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rust from Homebrew's rustup
+        run: |
+          echo "$(brew --prefix rustup)/bin" >> "$GITHUB_PATH"
+      - run: rustup component add rustfmt clippy
+      - run: npm ci
+      - run: npm run format:check
+      - run: cargo clippy --all-targets -- -D warnings
+        working-directory: src-tauri
+
+  test:
+    name: Tests
+    runs-on: [self-hosted, macOS, xcode]
+    steps:
+      - uses: actions/checkout@v7
+      - run: echo "$(brew --prefix rustup)/bin" >> "$GITHUB_PATH"
+      - run: cargo test
+        working-directory: src-tauri
+
+  build:
+    name: Build
+    runs-on: [self-hosted, macOS, xcode]
+    steps:
+      - uses: actions/checkout@v7
+      - run: echo "$(brew --prefix rustup)/bin" >> "$GITHUB_PATH"
+      - run: npm ci
+      # Unsigned: signing waits for the Apple Developer account (Developer ID, notarization).
+      - run: npm run build

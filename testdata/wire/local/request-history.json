@@ -1,0 +1,10 @@
+{
+  "type": "request",
+  "id": "c47e2a93-8b1d-4f60-a5c2-9e3d7b0f1a84",
+  "action": "history",
+  "args": {
+    "sessionId": "8b0c6f2e-4d1a-4c3b-9e7f-2a5d1c0b9e84",
+    "before": null,
+    "limit": 50
+  }
+}

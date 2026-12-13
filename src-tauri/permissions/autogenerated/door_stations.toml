@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-door-stations"
+description = "Enables the door_stations command without any pre-configured scope."
+commands.allow = ["door_stations"]
+
+[[permission]]
+identifier = "deny-door-stations"
+description = "Denies the door_stations command without any pre-configured scope."
+commands.deny = ["door_stations"]

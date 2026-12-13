@@ -1,0 +1,71 @@
+{
+  "type": "response",
+  "id": "c47e2a93-8b1d-4f60-a5c2-9e3d7b0f1a84",
+  "ok": true,
+  "result": {
+    "entries": [
+      {
+        "at": "2026-12-05T09:14:02.117Z",
+        "update": {
+          "sessionUpdate": "user_message_chunk",
+          "content": {
+            "type": "text",
+            "text": "Fix the flaky login test in webapp and open a pull request"
+          }
+        }
+      },
+      {
+        "at": "2026-12-05T09:14:09.530Z",
+        "update": {
+          "sessionUpdate": "agent_message_chunk",
+          "content": {
+            "type": "text",
+            "text": "I'll start by running the test a few times to see how it fails."
+          }
+        }
+      },
+      {
+        "at": "2026-12-05T09:14:11.002Z",
+        "update": {
+          "sessionUpdate": "tool_call",
+          "toolCallId": "toolu_01HistBashExample",
+          "title": "npm test -- login.spec.ts",
+          "kind": "execute",
+          "status": "completed",
+          "rawInput": {
+            "command": "npm test -- login.spec.ts"
+          },
+          "content": [
+            {
+              "type": "content",
+              "content": {
+                "type": "text",
+                "text": "PASS login.spec.ts (3 tests)"
+              }
+            }
+          ],
+          "truncated": false
+        }
+      },
+      {
+        "at": "2026-12-05T09:15:40.880Z",
+        "update": {
+          "sessionUpdate": "tool_call_update",
+          "toolCallId": "toolu_01HistReadExample",
+          "status": "completed",
+          "content": [
+            {
+              "type": "content",
+              "content": {
+                "type": "text",
+                "text": "export function login(…"
+              }
+            }
+          ],
+          "truncated": true
+        }
+      }
+    ],
+    "before": "48213"
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "type": "request",
+  "id": "8e5d2b74-1a9c-4f03-b6e8-3c7a0d4f9b12",
+  "action": "acp",
+  "args": {
+    "sessionId": "8b0c6f2e-4d1a-4c3b-9e7f-2a5d1c0b9e84",
+    "message": {
+      "jsonrpc": "2.0",
+      "id": 7,
+      "result": {
+        "outcome": {
+          "outcome": "selected",
+          "optionId": "allow-once"
+        }
+      }
+    }
+  }
+}
