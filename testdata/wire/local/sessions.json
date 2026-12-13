@@ -1,0 +1,164 @@
+{
+  "type": "sessions",
+  "snapshot": {
+    "station": {
+      "hostname": "devbox",
+      "os": "linux",
+      "version": "0.1.0",
+      "startDir": "/home/you/projects",
+      "doneAfterMinutes": 120,
+      "allowBypass": false,
+      "allowSlashCommands": true,
+      "defaultMode": "auto",
+      "runner": "acp",
+      "runnerReason": "",
+      "roots": ["/home/you/projects"],
+      "limits": {
+        "allowSlashCommands": true,
+        "allowBypass": false,
+        "roots": ["/home/you/projects"]
+      }
+    },
+    "sessions": [
+      {
+        "sessionId": "8b0c6f2e-4d1a-4c3b-9e7f-2a5d1c0b9e84",
+        "shortId": "8b0c6f2e",
+        "name": "devbox-4b19",
+        "kind": "driven",
+        "pid": 51207,
+        "cwd": "/home/you/projects/webapp",
+        "startedAt": "2026-12-05T09:14:01.902Z",
+        "status": "waiting",
+        "statusSince": "2026-12-05T09:21:13.004Z",
+        "state": "needs_you",
+        "stateReason": "asks to run git push",
+        "firstRequest": "Fix the flaky login test in webapp and open a pull request",
+        "remoteUrl": null,
+        "tmux": null,
+        "clones": [],
+        "agent": "claude-code",
+        "runner": "acp",
+        "model": "claude-opus-5-5",
+        "mode": "default",
+        "modes": [
+          {
+            "id": "auto",
+            "name": "Auto"
+          },
+          {
+            "id": "default",
+            "name": "Default"
+          },
+          {
+            "id": "acceptEdits",
+            "name": "Accept edits"
+          },
+          {
+            "id": "plan",
+            "name": "Plan"
+          }
+        ],
+        "requests": [
+          {
+            "id": 7,
+            "kind": "permission",
+            "title": "git push -u origin fix-login",
+            "at": "2026-12-05T09:21:13.004Z"
+          }
+        ],
+        "usage": {
+          "used": 53000,
+          "size": 200000
+        },
+        "subagents": [
+          {
+            "id": "3e9a5d71-0c2b-4f8e-a6d4-b19c7e2f5a03",
+            "name": "Explore",
+            "status": "running"
+          }
+        ],
+        "lastSeq": 14,
+        "stoppedReason": ""
+      },
+      {
+        "sessionId": "c2f81e4a-9d63-4b07-a5e1-7f0b3c8d2e19",
+        "shortId": "c2f81e4a",
+        "name": "devbox-77d0",
+        "kind": "driven",
+        "pid": 0,
+        "cwd": "/home/you/projects",
+        "startedAt": "2026-12-04T16:02:44.310Z",
+        "status": "stopped",
+        "statusSince": "2026-12-04T18:30:02.551Z",
+        "state": "done",
+        "stateReason": "stopped 15 h ago",
+        "firstRequest": "Update the changelog",
+        "remoteUrl": null,
+        "tmux": null,
+        "clones": [],
+        "agent": "claude-code",
+        "runner": "acp",
+        "model": null,
+        "mode": "auto",
+        "modes": [],
+        "requests": [],
+        "usage": null,
+        "subagents": [],
+        "lastSeq": 0,
+        "stoppedReason": "the agent exited (code 1)"
+      },
+      {
+        "sessionId": "d1228030-0bba-43b2-b263-4ed5e947cc88",
+        "shortId": "d1228030",
+        "name": "devbox-a1f3",
+        "kind": "background",
+        "pid": 146999,
+        "cwd": "/home/you/projects",
+        "startedAt": "2026-12-02T20:43:35.427Z",
+        "status": "busy",
+        "statusSince": "2026-12-02T20:43:38.333Z",
+        "state": "working",
+        "stateReason": "working for 2 min",
+        "firstRequest": "Renew the certificates on the business server",
+        "remoteUrl": "https://claude.ai/code/session_01TestBackgroundTestTestTe",
+        "tmux": null,
+        "clones": []
+      }
+    ],
+    "leftovers": [
+      {
+        "name": "2",
+        "created": "2026-12-02T16:41:48Z",
+        "panes": 1
+      }
+    ],
+    "sources": [
+      {
+        "name": "agents",
+        "ok": true
+      },
+      {
+        "name": "sessions",
+        "ok": true
+      },
+      {
+        "name": "transcripts",
+        "ok": true
+      },
+      {
+        "name": "tasks",
+        "ok": true
+      },
+      {
+        "name": "gh",
+        "ok": false,
+        "error": "gh: not logged in"
+      },
+      {
+        "name": "tmux",
+        "ok": true
+      }
+    ],
+    "at": "2026-12-05T09:21:14.000Z"
+  }
+}

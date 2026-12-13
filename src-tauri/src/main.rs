@@ -1,0 +1,102 @@
+//! Spanwire's app (ADR 0069 in Spanwire/spanwire): the web UI, bundled, in a window that takes the platform's frame,
+//! with this machine's stations from their local doors. The web view shows only what the app bundles; any other
+//! address opens in the system browser, so no code from the hub or another site ever sees a local station's data.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod door;
+
+use serde_json::Value;
+use tauri::{Emitter, Manager, Url, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_opener::OpenerExt;
+
+/// Every station with an open door, as the page's `spanwireNative.stations`.
+#[tauri::command]
+fn door_stations(doors: tauri::State<'_, door::Doors>) -> Value {
+    doors.snapshot()
+}
+
+/// `spanwireNative.request(station, action, args)`: one request to that station's door, its response back.
+#[tauri::command]
+async fn door_request(
+    doors: tauri::State<'_, door::Doors>,
+    station: String,
+    action: String,
+    args: Value,
+) -> Result<Value, String> {
+    let doors = doors.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || doors.request(&station, &action, args))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Whether the web view may show this address: only the app's own, bundled pages.
+fn bundled(url: &Url) -> bool {
+    match url.scheme() {
+        "tauri" => true,
+        "http" | "https" => url.host_str() == Some("tauri.localhost"),
+        _ => false,
+    }
+}
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .invoke_handler(tauri::generate_handler![door_stations, door_request])
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let builder =
+                WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                    .title("Spanwire")
+                    .inner_size(1280.0, 820.0)
+                    .min_inner_size(1000.0, 640.0)
+                    .initialization_script(include_str!("bridge.js"))
+                    .on_navigation(move |url| {
+                        if bundled(url) {
+                            return true;
+                        }
+                        // Anything else is the system browser's: the hub's pages, links in a chat.
+                        if matches!(url.scheme(), "http" | "https" | "mailto") {
+                            let _ = handle.opener().open_url(url.as_str(), None::<&str>);
+                        }
+                        false
+                    });
+            #[cfg(target_os = "macos")]
+            let builder = builder
+                .title_bar_style(tauri::TitleBarStyle::Overlay)
+                .hidden_title(true);
+            let window = builder.build()?;
+
+            let doors = door::Doors::new(door::default_folder(), move |e| {
+                let _ = match e {
+                    door::Event::Stations(s) => window.emit("door:stations", s),
+                    door::Event::Acp(a) => window.emit("door:acp", a),
+                };
+            });
+            doors.watch();
+            app.manage(doors);
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("the app could not start");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_bundled_pages_are_shown() {
+        for ok in ["tauri://localhost/index.html", "http://tauri.localhost/"] {
+            assert!(bundled(&Url::parse(ok).unwrap()), "{ok}");
+        }
+        for no in [
+            "https://app.spanwire.app/",
+            "http://localhost:3000/",
+            "https://tauri.localhost.example.com/",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+        ] {
+            assert!(!bundled(&Url::parse(no).unwrap()), "{no}");
+        }
+    }
+}

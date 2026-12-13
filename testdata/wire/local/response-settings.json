@@ -1,0 +1,11 @@
+{
+  "type": "response",
+  "id": "7d3b1f9e-2a64-4c85-b0e7-91f4a6c2d358",
+  "ok": true,
+  "result": {
+    "allowSlashCommands": true,
+    "allowBypass": false,
+    "defaultMode": "acceptEdits",
+    "roots": ["/home/you/projects/spanwire"]
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "type": "request",
+  "id": "1e6f9d30-4a7c-4b25-8f13-d2c8e5a0b796",
+  "action": "replay",
+  "args": {
+    "sessionId": "8b0c6f2e-4d1a-4c3b-9e7f-2a5d1c0b9e84",
+    "afterSeq": 41
+  }
+}

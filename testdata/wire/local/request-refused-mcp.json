@@ -1,0 +1,18 @@
+{
+  "type": "request",
+  "id": "6a1f0c3e-9b27-4d58-a3e4-0f7c2b91d6a5",
+  "action": "start",
+  "args": {
+    "prompt": "Fix the flaky login test in webapp and open a pull request",
+    "name": "devbox-4b19",
+    "mcp": {
+      "url": "https://spanwire.example/mcp",
+      "token": "sw_ExampleSessionTokenNotRealAAAAAAAAAAAAAAAAAAAAAAAA"
+    },
+    "driven": true,
+    "mode": "auto",
+    "model": null,
+    "folder": "/home/you/projects/webapp",
+    "remoteControl": false
+  }
+}

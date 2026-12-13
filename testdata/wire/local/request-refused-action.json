@@ -1,0 +1,8 @@
+{
+  "type": "request",
+  "id": "9d4e2a61-3c7b-4f80-b5e1-6a2d8c0f4b97",
+  "action": "kill_tmux",
+  "args": {
+    "name": "old"
+  }
+}
