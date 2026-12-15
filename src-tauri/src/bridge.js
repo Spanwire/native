@@ -9,10 +9,11 @@
 //   - signIn(): sign-in in the system browser, resolving once the app has its tokens; signOut().
 //   - request(method, path, body): a call to the hub's /api/v1, resolving with { status, body }; rejected with
 //     "not signed in" when there is no token, or the hub no longer takes it.
-//   - stream(path): one of the hub's live streams (path under /api/live, the hub's live.md), as an EventSource
-//     would follow it: readyState, onopen/onmessage/onerror, addEventListener(type) for its named events, close().
-//     It connects again after a lost connection, with the last event's id; a refusal (not signed in, not found)
-//     closes it for good.
+//   - stream(path, events, on, state): follows one of the hub's live streams (path under /api/live, the hub's
+//     live.md) until the returned function is called. on(event, data) gets each of the named events with its data
+//     parsed; state("live" | "connecting" | "lost") says how the connection goes, as the web UI's client/hub.ts reads
+//     an EventSource. A lost connection is tried again with the last event's id; a refusal (not signed in, not
+//     found) ends it for good.
 // - <html class="spanwire-native macos|windows|linux">, for the web UI's own look inside the app.
 (() => {
   if (window.spanwireNative) return;
@@ -27,6 +28,13 @@
   const setSignedIn = (next) => {
     signedIn = next;
     window.dispatchEvent(new CustomEvent("spanwire:hub", { detail: { signedIn } }));
+  };
+  const parse = (data) => {
+    try {
+      return JSON.parse(data);
+    } catch {
+      return data;
+    }
   };
   // The live streams by their id; each connection gets a new one, so a late event of a closed one finds nothing.
   const streams = new Map();
@@ -94,7 +102,13 @@
     signIn: () => invoke("hub_sign_in"),
     signOut: () => invoke("hub_sign_out"),
     request: (method, path, body) => invoke("hub_request", { method, path, body: body ?? null }),
-    stream: (path) => new HubStream(path),
+    stream: (path, events, on, state = () => {}) => {
+      const source = new HubStream(path);
+      source.onopen = () => state("live");
+      source.onerror = () => state(source.readyState === HubStream.CLOSED ? "lost" : "connecting");
+      for (const event of events) source.addEventListener(event, (e) => on(event, parse(e.data)));
+      return () => source.close();
+    },
   });
   const native = {
     hub,
