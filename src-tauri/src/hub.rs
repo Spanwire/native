@@ -268,7 +268,9 @@ impl Hub {
     }
 
     /// The page's call to the hub's API: `path` under `/api/v1`, answered as `{ status, body }`. An expired token is
-    /// refreshed once; a token the hub no longer takes signs the person out.
+    /// refreshed once; a token the hub no longer takes signs the person out. Signed out, it answers as the hub answers
+    /// a signed-out page, `401` with `{ error: "not signed in" }`, so the web UI reads it as it does in a browser; an
+    /// error is only what a browser's fetch rejects on too, a hub that can't be reached.
     pub fn request(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
         if !self.under(path, "/api/v1/") {
             return Err(format!("the app calls only /api/v1, not {path}"));
@@ -285,7 +287,14 @@ impl Hub {
             }
             req.send()
                 .map_err(|e| format!("the hub can't be reached: {e}"))
-        })?;
+        });
+        let res = match res {
+            Ok(res) => res,
+            Err(e) if e == "not signed in" => {
+                return Ok(json!({ "status": 401, "body": { "error": e } }))
+            }
+            Err(e) => return Err(e),
+        };
         let status = res.status().as_u16();
         let text = res.text().unwrap_or_default();
         let body = serde_json::from_str(&text).unwrap_or(Value::String(text));
@@ -963,12 +972,29 @@ mod tests {
             s.valid = "revoked".into();
             s.refreshes = false;
         }
-        assert_eq!(
-            hub.request("GET", "/api/v1/me", None).unwrap_err(),
-            "not signed in"
-        );
+        let signed_out = json!({ "status": 401, "body": { "error": "not signed in" } });
+        assert_eq!(hub.request("GET", "/api/v1/me", None).unwrap(), signed_out);
         assert!(!hub.signed_in());
         assert_eq!(*changes.lock().unwrap(), vec![true, false]);
+        // Signed out, the page's next call is answered the same, without asking the hub.
+        let asked = seen.lock().unwrap().api.len();
+        assert_eq!(hub.request("GET", "/api/v1/me", None).unwrap(), signed_out);
+        assert_eq!(seen.lock().unwrap().api.len(), asked);
+    }
+
+    #[test]
+    fn an_unreachable_hub_is_an_error() {
+        let port = TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let (hub, vault, _) = hub(&format!("http://127.0.0.1:{port}"));
+        vault
+            .set(&hub.key("tokens"), r#"{"access":"a","refresh":null}"#)
+            .unwrap();
+        let err = hub.request("GET", "/api/v1/me", None).unwrap_err();
+        assert!(err.starts_with("the hub can't be reached"), "{err}");
     }
 
     #[test]

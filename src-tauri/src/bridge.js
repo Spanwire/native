@@ -7,8 +7,9 @@
 // - window.spanwireNative.hub: the hub, through the app, which holds the token (the page never does).
 //   - signedIn: whether the person is signed in; "spanwire:hub" on window after every change (detail: { signedIn }).
 //   - signIn(): sign-in in the system browser, resolving once the app has its tokens; signOut().
-//   - request(method, path, body): a call to the hub's /api/v1, resolving with { status, body }; rejected with
-//     "not signed in" when there is no token, or the hub no longer takes it.
+//   - request(method, path, body): a call to the hub's /api/v1, resolving with { status, body }, as fetch would. Signed
+//     out (no token, or the hub no longer takes it) it resolves with { status: 401, body: { error: "not signed in" } };
+//     it rejects only when the hub can't be reached.
 //   - stream(path, events, on, state): follows one of the hub's live streams (path under /api/live, the hub's
 //     live.md) until the returned function is called. on(event, data) gets each of the named events with its data
 //     parsed; state("live" | "connecting" | "lost") says how the connection goes, as the web UI's client/hub.ts reads
