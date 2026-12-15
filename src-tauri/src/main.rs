@@ -6,7 +6,8 @@
 mod door;
 mod hub;
 
-use serde_json::Value;
+use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{Emitter, Manager, Url, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_opener::OpenerExt;
 
@@ -66,6 +67,71 @@ async fn hub_request(
         .map_err(|e| e.to_string())?
 }
 
+/// The live streams the page follows through the app, by the id the page gave each; set to stop one.
+#[derive(Default)]
+struct Streams(std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<AtomicBool>>>);
+
+/// `spanwireNative.hub.stream(path)`: follows one of the hub's live streams with the app's token, once. What it gives
+/// comes as `hub:stream` events with the page's `id`: `open`, each `event`, then `end` (with `retry` when connecting
+/// again may help); the page connects again itself, with the last event's id, as an `EventSource` does.
+#[tauri::command]
+fn hub_stream_open(
+    app: tauri::AppHandle,
+    hub: tauri::State<'_, hub::Hub>,
+    streams: tauri::State<'_, Streams>,
+    id: String,
+    path: String,
+    last_event_id: Option<String>,
+) -> Result<(), String> {
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    {
+        let mut open = streams.0.lock().unwrap();
+        if open.contains_key(&id) {
+            return Err(format!("a stream {id} is open already"));
+        }
+        open.insert(id.clone(), stop.clone());
+    }
+    let hub = hub.inner().clone();
+    std::thread::spawn(move || {
+        let emit = |payload: Value| {
+            let _ = app.emit_to("main", "hub:stream", payload);
+        };
+        let end = hub.stream(&path, last_event_id.as_deref(), &stop, |live| match live {
+            hub::Live::Open => emit(json!({ "id": id, "kind": "open" })),
+            hub::Live::Event(e) => emit(json!({
+                "id": id,
+                "kind": "event",
+                "event": e.event,
+                "data": e.data,
+                "lastEventId": e.last_event_id,
+            })),
+        });
+        app.state::<Streams>().0.lock().unwrap().remove(&id);
+        match end {
+            hub::StreamEnd::Stopped => {}
+            hub::StreamEnd::Lost(error) => {
+                emit(json!({ "id": id, "kind": "end", "retry": true, "error": error }))
+            }
+            hub::StreamEnd::Refused { status, error } => emit(json!({
+                "id": id,
+                "kind": "end",
+                "retry": false,
+                "status": status,
+                "error": error,
+            })),
+        }
+    });
+    Ok(())
+}
+
+/// The page closed a live stream: it ends at its next line, within one of the hub's pings.
+#[tauri::command]
+fn hub_stream_close(streams: tauri::State<'_, Streams>, id: String) {
+    if let Some(stop) = streams.0.lock().unwrap().remove(&id) {
+        stop.store(true, Ordering::Relaxed);
+    }
+}
+
 /// Whether the web view may show this address: only the app's own, bundled pages.
 fn bundled(url: &Url) -> bool {
     match url.scheme() {
@@ -84,7 +150,9 @@ fn main() {
             hub_signed_in,
             hub_sign_in,
             hub_sign_out,
-            hub_request
+            hub_request,
+            hub_stream_open,
+            hub_stream_close
         ])
         .setup(|app| {
             let handle = app.handle().clone();
@@ -127,6 +195,7 @@ fn main() {
                 },
             )?;
             app.manage(hub);
+            app.manage(Streams::default());
 
             let doors = door::Doors::new(door::default_folder(), move |e| {
                 let _ = match e {

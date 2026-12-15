@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "app",
-  "description": "The app's own bundled page may read this machine's stations, send requests to their doors, sign in to the hub and call its API through the app, listen to their events and move the window. No remote page gets any of it.",
+  "description": "The app's own bundled page may read this machine's stations, send requests to their doors, sign in to the hub and call its API and follow its live streams through the app, listen to their events and move the window. No remote page gets any of it.",
   "windows": ["main"],
   "permissions": [
     "core:default",
@@ -11,6 +11,8 @@
     "allow-hub-signed-in",
     "allow-hub-sign-in",
     "allow-hub-sign-out",
-    "allow-hub-request"
+    "allow-hub-request",
+    "allow-hub-stream-open",
+    "allow-hub-stream-close"
   ]
 }

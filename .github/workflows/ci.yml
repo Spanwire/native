@@ -37,6 +37,7 @@ jobs:
       - run: echo "$(brew --prefix rustup)/bin" >> "$GITHUB_PATH"
       - run: cargo test
         working-directory: src-tauri
+      - run: node --test src-tauri/src/
 
   build:
     name: Build

@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use url::Url;
@@ -76,6 +77,8 @@ type Browse = dyn Fn(&str) -> Result<(), String> + Send + Sync;
 pub struct Hub {
     base: Url,
     http: reqwest::blocking::Client,
+    /// For the live streams: no time limit on the whole answer, but on each read, three of the hub's pings long.
+    streams: reqwest::blocking::Client,
     vault: Arc<dyn Vault>,
     browse: Arc<Browse>,
     /// Told whether the person is signed in, after every change.
@@ -96,9 +99,16 @@ impl Hub {
             .timeout(Duration::from_secs(30))
             .build()
             .map_err(|e| e.to_string())?;
+        let streams = reqwest::blocking::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(30))
+            .timeout(Duration::from_secs(45))
+            .build()
+            .map_err(|e| e.to_string())?;
         Ok(Hub {
             base,
             http,
+            streams,
             vault,
             browse: Arc::new(browse),
             changed: Arc::new(changed),
@@ -227,51 +237,140 @@ impl Hub {
         (self.changed)(false);
     }
 
+    /// Whether `path` is a path of this hub under `prefix`, checked after parsing too, which resolves dot segments
+    /// ("%2e%2e" included).
+    fn under(&self, path: &str, prefix: &str) -> bool {
+        let parsed = Url::parse(&self.url(path)).ok();
+        let inside = parsed
+            .as_ref()
+            .is_some_and(|u| u.origin() == self.base.origin() && u.path().starts_with(prefix));
+        path.starts_with(prefix) && inside && !path.contains('#')
+    }
+
+    /// Sends a request with the app's token. An expired token is refreshed once; a token the hub no longer takes signs
+    /// the person out.
+    fn authorized(
+        &self,
+        send: impl Fn(&str) -> Result<reqwest::blocking::Response, String>,
+    ) -> Result<reqwest::blocking::Response, String> {
+        let tokens = self.load::<Tokens>("tokens").ok_or("not signed in")?;
+        let res = send(&tokens.access)?;
+        if res.status() != reqwest::StatusCode::UNAUTHORIZED {
+            return Ok(res);
+        }
+        let fresh = self.refresh(&tokens)?;
+        let res = send(&fresh.access)?;
+        if res.status() == reqwest::StatusCode::UNAUTHORIZED {
+            self.sign_out();
+            return Err("not signed in".into());
+        }
+        Ok(res)
+    }
+
     /// The page's call to the hub's API: `path` under `/api/v1`, answered as `{ status, body }`. An expired token is
     /// refreshed once; a token the hub no longer takes signs the person out.
     pub fn request(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
-        // Checked after parsing too, which resolves dot segments ("%2e%2e" included).
-        let parsed = Url::parse(&self.url(path)).ok();
-        let api = parsed
-            .as_ref()
-            .is_some_and(|u| u.origin() == self.base.origin() && u.path().starts_with("/api/v1/"));
-        if !path.starts_with("/api/v1/") || !api || path.contains('#') {
+        if !self.under(path, "/api/v1/") {
             return Err(format!("the app calls only /api/v1, not {path}"));
         }
         let method = reqwest::Method::from_bytes(method.to_uppercase().as_bytes())
             .map_err(|_| format!("no such method: {method}"))?;
-        let tokens = self.load::<Tokens>("tokens").ok_or("not signed in")?;
-        let mut res = self.send(&method, path, &body, &tokens.access)?;
-        if res.status() == reqwest::StatusCode::UNAUTHORIZED {
-            let fresh = self.refresh(&tokens)?;
-            res = self.send(&method, path, &body, &fresh.access)?;
-            if res.status() == reqwest::StatusCode::UNAUTHORIZED {
-                self.sign_out();
-                return Err("not signed in".into());
+        let res = self.authorized(|token| {
+            let mut req = self
+                .http
+                .request(method.clone(), self.url(path))
+                .bearer_auth(token);
+            if let Some(b) = &body {
+                req = req.json(b);
             }
-        }
+            req.send()
+                .map_err(|e| format!("the hub can't be reached: {e}"))
+        })?;
         let status = res.status().as_u16();
         let text = res.text().unwrap_or_default();
         let body = serde_json::from_str(&text).unwrap_or(Value::String(text));
         Ok(json!({ "status": status, "body": body }))
     }
 
-    fn send(
+    /// Follows one of the hub's live streams (`path` under `/api/live`, its `live.md`) with the app's token, once:
+    /// `on` gets `Open`, then each event as an `EventSource` would dispatch it, until the stream ends or `stop` is set
+    /// (looked at after every line; the hub pings every 15 seconds). Reconnecting is the caller's, with the last
+    /// event's id.
+    pub fn stream(
         &self,
-        method: &reqwest::Method,
         path: &str,
-        body: &Option<Value>,
-        token: &str,
-    ) -> Result<reqwest::blocking::Response, String> {
-        let mut req = self
-            .http
-            .request(method.clone(), self.url(path))
-            .bearer_auth(token);
-        if let Some(b) = body {
-            req = req.json(b);
+        last_event_id: Option<&str>,
+        stop: &AtomicBool,
+        mut on: impl FnMut(Live),
+    ) -> StreamEnd {
+        if !self.under(path, "/api/live/") {
+            return StreamEnd::Refused {
+                status: None,
+                error: format!("the app follows only /api/live, not {path}"),
+            };
         }
-        req.send()
-            .map_err(|e| format!("the hub can't be reached: {e}"))
+        let res = self.authorized(|token| {
+            let mut req = self
+                .streams
+                .get(self.url(path))
+                .bearer_auth(token)
+                .header("Accept", "text/event-stream");
+            if let Some(id) = last_event_id.filter(|id| !id.is_empty()) {
+                req = req.header("Last-Event-ID", id);
+            }
+            req.send()
+                .map_err(|e| format!("the hub can't be reached: {e}"))
+        });
+        let res = match res {
+            Ok(res) => res,
+            Err(e) if e == "not signed in" => {
+                return StreamEnd::Refused {
+                    status: Some(401),
+                    error: e,
+                }
+            }
+            Err(e) => return StreamEnd::Lost(e),
+        };
+        let status = res.status();
+        let sse = res
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.starts_with("text/event-stream"));
+        if !status.is_success() || !sse {
+            // As an EventSource does: an answer that is no stream fails it for good.
+            let body = res.text().unwrap_or_default();
+            let error = serde_json::from_str::<Value>(&body)
+                .ok()
+                .and_then(|b| b["error"].as_str().map(str::to_string))
+                .unwrap_or_else(|| format!("the hub answered {status} without a stream"));
+            return StreamEnd::Refused {
+                status: Some(status.as_u16()),
+                error,
+            };
+        }
+        on(Live::Open);
+        let mut events = Events::new(last_event_id.unwrap_or_default());
+        let mut lines = BufReader::new(res);
+        let mut line = String::new();
+        loop {
+            if stop.load(Ordering::Relaxed) {
+                return StreamEnd::Stopped;
+            }
+            line.clear();
+            match lines.read_line(&mut line) {
+                Ok(0) => return StreamEnd::Lost("the hub ended the stream".into()),
+                Ok(_) => {
+                    if let Some(e) = events.line(line.trim_end_matches(['\n', '\r'])) {
+                        if stop.load(Ordering::Relaxed) {
+                            return StreamEnd::Stopped;
+                        }
+                        on(Live::Event(e));
+                    }
+                }
+                Err(e) => return StreamEnd::Lost(format!("the stream broke off: {e}")),
+            }
+        }
     }
 
     fn refresh(&self, tokens: &Tokens) -> Result<Tokens, String> {
@@ -295,6 +394,90 @@ impl Hub {
                 Err("not signed in".into())
             }
         }
+    }
+}
+
+/// What a live stream gives while it runs.
+#[derive(Debug, PartialEq)]
+pub enum Live {
+    /// The hub answered with the stream.
+    Open,
+    Event(Event),
+}
+
+/// One event of a live stream, as an `EventSource` dispatches it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Event {
+    /// The event's type: `message` unless the hub named one.
+    pub event: String,
+    pub data: String,
+    #[serde(rename = "lastEventId")]
+    pub last_event_id: String,
+}
+
+/// Why a live stream ended.
+#[derive(Debug, PartialEq)]
+pub enum StreamEnd {
+    /// The caller stopped it.
+    Stopped,
+    /// The connection ended or broke: worth trying again, with the last event's id.
+    Lost(String),
+    /// The hub won't give this stream (not signed in, not found, not a stream): trying again won't help.
+    Refused { status: Option<u16>, error: String },
+}
+
+/// The event-stream format's parser (the HTML standard's "server-sent events"), line by line.
+struct Events {
+    event: String,
+    data: String,
+    last_event_id: String,
+}
+
+impl Events {
+    fn new(last_event_id: &str) -> Self {
+        Events {
+            event: String::new(),
+            data: String::new(),
+            last_event_id: last_event_id.into(),
+        }
+    }
+
+    /// Takes one line without its line break; returns the event a blank line completes.
+    fn line(&mut self, line: &str) -> Option<Event> {
+        if line.is_empty() {
+            let event = std::mem::take(&mut self.event);
+            let mut data = std::mem::take(&mut self.data);
+            if data.is_empty() {
+                return None;
+            }
+            data.pop();
+            return Some(Event {
+                event: if event.is_empty() {
+                    "message".into()
+                } else {
+                    event
+                },
+                data,
+                last_event_id: self.last_event_id.clone(),
+            });
+        }
+        if line.starts_with(':') {
+            return None;
+        }
+        let (field, value) = match line.split_once(':') {
+            Some((f, v)) => (f, v.strip_prefix(' ').unwrap_or(v)),
+            None => (line, ""),
+        };
+        match field {
+            "event" => self.event = value.into(),
+            "data" => {
+                self.data.push_str(value);
+                self.data.push('\n');
+            }
+            "id" if !value.contains('\0') => self.last_event_id = value.into(),
+            _ => {}
+        }
+        None
     }
 }
 
@@ -392,6 +575,8 @@ mod tests {
         authorize: Vec<HashMap<String, String>>,
         token: Vec<HashMap<String, String>>,
         api: Vec<(String, String, Option<String>)>,
+        /// Each live stream asked for: its path and `Last-Event-ID`.
+        live: Vec<(String, Option<String>)>,
         /// The access token `/api/v1` accepts.
         valid: String,
         /// Whether a refresh is answered with a new token.
@@ -448,6 +633,40 @@ mod tests {
                             )
                         }
                     }
+                    path if path.starts_with("/api/live/") => {
+                        let header = |name: &'static str| {
+                            req.headers()
+                                .iter()
+                                .find(|h| h.field.equiv(name))
+                                .map(|h| h.value.to_string())
+                        };
+                        seen.live.push((path.to_string(), header("Last-Event-ID")));
+                        let sse =
+                            tiny_http::Header::from_bytes("Content-Type", "text/event-stream")
+                                .unwrap();
+                        let res =
+                            if header("Authorization") != Some(format!("Bearer {}", seen.valid)) {
+                                json(json!({ "error": "sign in first" }))
+                                    .with_status_code(401)
+                                    .boxed()
+                            } else if path == "/api/live/missing" {
+                                json(json!({ "error": "no such session" }))
+                                    .with_status_code(404)
+                                    .boxed()
+                            } else if path == "/api/live/page" {
+                                tiny_http::Response::from_string("<html>").boxed()
+                            } else if path == "/api/live/forever" {
+                                tiny_http::Response::new(200.into(), vec![sse], Pings, None, None)
+                                    .boxed()
+                            } else {
+                                tiny_http::Response::from_string(SESSION_STREAM)
+                                    .with_header(sse)
+                                    .boxed()
+                            };
+                        drop(seen);
+                        let _ = req.respond(res);
+                        continue;
+                    }
                     path => {
                         let auth = req
                             .headers()
@@ -472,6 +691,146 @@ mod tests {
             }
         });
         (base, seen)
+    }
+
+    /// `/api/live/session` as `live.md` describes it: comments, a named event, a numbered one in two data lines, a
+    /// line break without a carriage return and one with.
+    const SESSION_STREAM: &str = ": connected\n\nevent: session\ndata: {\"state\":\"idle\"}\n\nevent: acp\nid: 7\ndata: {\"a\":1,\r\ndata: \"b\":2}\r\n\r\n: ping\n\ndata:plain\n\n";
+
+    /// A stream that never ends: pings every 20 ms.
+    struct Pings;
+
+    impl std::io::Read for Pings {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            std::thread::sleep(Duration::from_millis(20));
+            // As many pings as fit, so that the server's buffer sends them at once.
+            let ping = b": ping\n\n";
+            let n = buf.len() / ping.len() * ping.len();
+            for chunk in buf[..n].chunks_mut(ping.len()) {
+                chunk.copy_from_slice(ping);
+            }
+            Ok(n)
+        }
+    }
+
+    /// Follows a stream until it ends, with what it gave.
+    fn follow(hub: &Hub, path: &str, last: Option<&str>) -> (Vec<Live>, StreamEnd) {
+        let mut got = vec![];
+        let end = hub.stream(path, last, &AtomicBool::new(false), |l| got.push(l));
+        (got, end)
+    }
+
+    fn event(event: &str, data: &str, id: &str) -> Live {
+        Live::Event(Event {
+            event: event.into(),
+            data: data.into(),
+            last_event_id: id.into(),
+        })
+    }
+
+    #[test]
+    fn a_live_stream_comes_as_an_event_source_would_dispatch_it() {
+        let (base, seen) = fake_hub();
+        let (hub, _, _) = hub(&base);
+        hub.sign_in().unwrap();
+        let (got, end) = follow(&hub, "/api/live/session?station=s&session=x", Some("6"));
+        assert_eq!(
+            got,
+            vec![
+                Live::Open,
+                event("session", r#"{"state":"idle"}"#, "6"),
+                event("acp", "{\"a\":1,\n\"b\":2}", "7"),
+                event("message", "plain", "7"),
+            ]
+        );
+        assert_eq!(end, StreamEnd::Lost("the hub ended the stream".into()));
+        assert_eq!(
+            seen.lock().unwrap().live,
+            vec![("/api/live/session".into(), Some("6".into()))]
+        );
+    }
+
+    #[test]
+    fn only_the_live_streams_are_followed() {
+        let (base, seen) = fake_hub();
+        let (hub, _, _) = hub(&base);
+        hub.sign_in().unwrap();
+        for path in [
+            "/api/v1/me",
+            "/api/live/../auth/x",
+            "/api/live/%2e%2e/v1/x",
+            "https://evil.example/api/live/sessions",
+        ] {
+            let (got, end) = follow(&hub, path, None);
+            assert!(got.is_empty(), "{path}");
+            assert!(
+                matches!(end, StreamEnd::Refused { status: None, .. }),
+                "{path}"
+            );
+        }
+        assert!(seen.lock().unwrap().live.is_empty());
+    }
+
+    #[test]
+    fn an_answer_that_is_no_stream_ends_it_for_good() {
+        let (base, _) = fake_hub();
+        let (hub, _, _) = hub(&base);
+        hub.sign_in().unwrap();
+        assert_eq!(
+            follow(&hub, "/api/live/missing", None).1,
+            StreamEnd::Refused {
+                status: Some(404),
+                error: "no such session".into()
+            }
+        );
+        assert!(matches!(
+            follow(&hub, "/api/live/page", None).1,
+            StreamEnd::Refused {
+                status: Some(200),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_stream_refreshes_an_expired_token_and_a_revoked_one_signs_out() {
+        let (base, seen) = fake_hub();
+        let (hub, _, changes) = hub(&base);
+        hub.sign_in().unwrap();
+        seen.lock().unwrap().valid = "rotated-away".into();
+        let (got, _) = follow(&hub, "/api/live/sessions", None);
+        assert_eq!(got[0], Live::Open);
+        {
+            let mut s = seen.lock().unwrap();
+            s.valid = "revoked".into();
+            s.refreshes = false;
+        }
+        assert_eq!(
+            follow(&hub, "/api/live/sessions", None).1,
+            StreamEnd::Refused {
+                status: Some(401),
+                error: "not signed in".into()
+            }
+        );
+        assert!(!hub.signed_in());
+        assert_eq!(*changes.lock().unwrap(), vec![true, false]);
+    }
+
+    #[test]
+    fn a_stream_stops_when_asked() {
+        let (base, _) = fake_hub();
+        let (hub, _, _) = hub(&base);
+        hub.sign_in().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let s = stop.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            s.store(true, Ordering::Relaxed);
+        });
+        let started = Instant::now();
+        let end = hub.stream("/api/live/forever", None, &stop, |_| {});
+        assert_eq!(end, StreamEnd::Stopped);
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     /// A browser that follows the hub's redirect back to the app, as the person's would after consent.

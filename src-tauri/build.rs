@@ -9,6 +9,8 @@ fn main() {
             "hub_sign_in",
             "hub_sign_out",
             "hub_request",
+            "hub_stream_open",
+            "hub_stream_close",
         ]),
     ))
     .expect("tauri build failed");
