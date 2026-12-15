@@ -1,0 +1,126 @@
+// The bridge's live streams (bridge.js), against a fake of Tauri's IPC: `node --test src-tauri/src`.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+const bridge = readFileSync(new URL("./bridge.js", import.meta.url), "utf8");
+
+/** The bridge in a window of its own, with the commands it invoked and a way to send it the app's events. */
+function app({ refuse = [] } = {}) {
+  const invoked = [];
+  const listeners = {};
+  const callbacks = [];
+  const timers = [];
+  const window = new EventTarget();
+  const context = {
+    window,
+    navigator: { userAgent: "Macintosh" },
+    document: { documentElement: { classList: { add() {} } } },
+    crypto,
+    EventTarget,
+    Event,
+    MessageEvent,
+    CustomEvent,
+    setTimeout: (f) => timers.push(f),
+  };
+  window.__TAURI_INTERNALS__ = {
+    transformCallback: (f) => callbacks.push(f) - 1,
+    invoke: async (cmd, args) => {
+      if (cmd === "plugin:event|listen") listeners[args.event] = callbacks[args.handler];
+      else invoked.push({ cmd, args });
+      if (refuse.includes(cmd)) throw new Error(`the app refused ${cmd}`);
+      return cmd === "door_stations" ? {} : cmd === "hub_signed_in" ? true : undefined;
+    },
+  };
+  vm.runInNewContext(bridge, context);
+  const emit = (event, payload) => listeners[event]({ payload });
+  const opened = () => invoked.filter((i) => i.cmd === "hub_stream_open").map((i) => i.args);
+  const tick = () => new Promise((r) => setImmediate(r));
+  return { native: window.spanwireNative, invoked, emit, opened, timers, tick };
+}
+
+/** Follows a stream as client/hub.ts does, with what it got and the states it went through. */
+function follow(native, path, events) {
+  const got = [];
+  const states = [];
+  const close = native.hub.stream(
+    path,
+    events,
+    (event, data) => got.push([event, data]),
+    (s) => states.push(s),
+  );
+  return { got, states, close };
+}
+
+test("a stream gives the named events with their data parsed", () => {
+  const { native, emit, opened } = app();
+  const { got, states } = follow(native, "/api/live/session?station=s&session=x", ["session", "acp"]);
+  const [{ id, path, lastEventId }] = opened();
+  assert.equal(path, "/api/live/session?station=s&session=x");
+  assert.equal(lastEventId, null);
+
+  emit("hub:stream", { id, kind: "open" });
+  emit("hub:stream", { id, kind: "event", event: "acp", data: '{"seq":7}', lastEventId: "7" });
+  emit("hub:stream", { id, kind: "event", event: "reload", data: "{}", lastEventId: "7" });
+  emit("hub:stream", { id, kind: "event", event: "session", data: "not json", lastEventId: "7" });
+  emit("hub:stream", { id: "another", kind: "event", event: "acp", data: "{}", lastEventId: "" });
+  assert.deepEqual(states, ["live"]);
+  assert.equal(
+    JSON.stringify(got),
+    JSON.stringify([
+      ["acp", { seq: 7 }],
+      ["session", "not json"],
+    ]),
+  );
+});
+
+test("a lost stream connects again with the last event's id", () => {
+  const { native, emit, opened, timers } = app();
+  const { got, states } = follow(native, "/api/live/session?station=s&session=x", ["acp"]);
+  const { id } = opened()[0];
+  emit("hub:stream", { id, kind: "open" });
+  emit("hub:stream", { id, kind: "event", event: "acp", data: "{}", lastEventId: "7" });
+  emit("hub:stream", { id, kind: "end", retry: true, error: "the hub ended the stream" });
+  assert.deepEqual(states, ["live", "connecting"]);
+
+  timers.shift()();
+  const again = opened()[1];
+  assert.notEqual(again.id, id);
+  assert.equal(again.lastEventId, "7");
+  // A late event of the old connection finds nothing.
+  emit("hub:stream", { id, kind: "event", event: "acp", data: "{}", lastEventId: "8" });
+  emit("hub:stream", { id: again.id, kind: "open" });
+  assert.deepEqual(states, ["live", "connecting", "live"]);
+  assert.equal(got.length, 1);
+});
+
+test("a refused stream is lost for good", () => {
+  const { native, emit, opened, timers } = app();
+  const { states } = follow(native, "/api/live/missing", ["session"]);
+  const { id } = opened()[0];
+  emit("hub:stream", { id, kind: "end", retry: false, status: 404, error: "no such session" });
+  assert.deepEqual(states, ["lost"]);
+  assert.equal(timers.length, 0);
+});
+
+test("the returned function stops the stream in the app", async () => {
+  const { native, emit, opened, invoked, tick } = app();
+  const { got, close } = follow(native, "/api/live/sessions", ["sessions"]);
+  const { id } = opened()[0];
+  emit("hub:stream", { id, kind: "open" });
+  close();
+  await tick();
+  // From the bridge's own realm, so compared as JSON.
+  assert.equal(JSON.stringify(invoked.at(-1)), JSON.stringify({ cmd: "hub_stream_close", args: { id } }));
+  emit("hub:stream", { id, kind: "event", event: "sessions", data: "{}", lastEventId: "" });
+  assert.equal(got.length, 0);
+});
+
+test("a stream the app refuses to open is lost for good", async () => {
+  const { native, tick, timers } = app({ refuse: ["hub_stream_open"] });
+  const { states } = follow(native, "/api/v1/me", ["x"]);
+  await tick();
+  assert.deepEqual(states, ["lost"]);
+  assert.equal(timers.length, 0);
+});

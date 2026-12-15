@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-hub-request"
+description = "Enables the hub_request command without any pre-configured scope."
+commands.allow = ["hub_request"]
+
+[[permission]]
+identifier = "deny-hub-request"
+description = "Denies the hub_request command without any pre-configured scope."
+commands.deny = ["hub_request"]

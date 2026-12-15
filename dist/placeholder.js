@@ -1,4 +1,5 @@
-// The placeholder's use of the bridge: this machine's stations and their sessions; a click asks the door for history.
+// The placeholder's use of the bridge: this machine's stations and their sessions, a click asks the door for history;
+// signing in to the hub and the stations it knows, through the app.
 const list = document.getElementById("stations");
 const answer = document.getElementById("answer");
 const el = (tag, text) => Object.assign(document.createElement(tag), { textContent: text });
@@ -26,3 +27,29 @@ function draw() {
 }
 window.addEventListener("spanwire:local", draw);
 draw();
+
+const signIn = document.getElementById("sign-in");
+const hub = document.getElementById("hub");
+
+async function drawHub() {
+  const native = window.spanwireNative;
+  if (!native) return;
+  signIn.textContent = native.hub.signedIn ? "Sign out" : "Sign in";
+  if (!native.hub.signedIn) {
+    hub.textContent = "Not signed in to the hub";
+    return;
+  }
+  const [me, stations] = await Promise.all([native.hub.request("GET", "/api/v1/me"), native.hub.request("GET", "/api/v1/stations")]).catch(
+    (e) => [{ body: { error: String(e) } }, {}],
+  );
+  const list = stations.body?.stations ?? stations.body;
+  const count = Array.isArray(list) ? `${list.length} stations` : "stations unknown";
+  hub.textContent = me.body?.error ?? `${me.body?.email ?? "Signed in"}: ${count} on the hub`;
+}
+signIn.onclick = () => {
+  const native = window.spanwireNative;
+  hub.textContent = native.hub.signedIn ? "" : "Signing in in your browser…";
+  (native.hub.signedIn ? native.hub.signOut() : native.hub.signIn()).catch((e) => (hub.textContent = String(e)));
+};
+window.addEventListener("spanwire:hub", drawHub);
+drawHub();
