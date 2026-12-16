@@ -6,6 +6,11 @@ license = "AGPL-3.0-only"
 edition = "2021"
 publish = false
 
+[features]
+# A build for the acceptance test (acceptance/): tokens in memory, not the keychain, and sign-in answered by the test's
+# hub instead of the system browser. Never in a release.
+acceptance = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

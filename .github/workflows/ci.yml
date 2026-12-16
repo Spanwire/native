@@ -28,6 +28,8 @@ jobs:
       - run: npm run format:check
       - run: cargo clippy --all-targets -- -D warnings
         working-directory: src-tauri
+      - run: cargo clippy --all-targets --features acceptance -- -D warnings
+        working-directory: src-tauri
 
   test:
     name: Tests
@@ -38,6 +40,16 @@ jobs:
       - run: cargo test
         working-directory: src-tauri
       - run: node --test src-tauri/src/
+
+  acceptance:
+    name: Acceptance
+    runs-on: [self-hosted, macOS, xcode]
+    steps:
+      - uses: actions/checkout@v7
+      - run: echo "$(brew --prefix rustup)/bin" >> "$GITHUB_PATH"
+      - run: npm ci
+      # The app in a window against the test's hub; the runner runs in the user's session, so it has a screen.
+      - run: npm run acceptance
 
   build:
     name: Build
