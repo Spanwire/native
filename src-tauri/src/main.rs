@@ -162,19 +162,57 @@ fn browse(_: &tauri::AppHandle, url: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The page's commands.
+#[cfg(not(feature = "acceptance"))]
+fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
+    tauri::generate_handler![
+        door_stations,
+        door_request,
+        hub_signed_in,
+        hub_sign_in,
+        hub_sign_out,
+        hub_request,
+        hub_stream_open,
+        hub_stream_close
+    ]
+}
+
+/// The page's commands, and the driver's report.
+#[cfg(feature = "acceptance")]
+fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
+    tauri::generate_handler![
+        door_stations,
+        door_request,
+        hub_signed_in,
+        hub_sign_in,
+        hub_sign_out,
+        hub_request,
+        hub_stream_open,
+        hub_stream_close,
+        acceptance_report
+    ]
+}
+
+/// The acceptance build's driver (acceptance/driver.js) says what it saw: one line on stdout, for the test.
+#[cfg(feature = "acceptance")]
+#[tauri::command]
+fn acceptance_report(line: String) {
+    println!("ACCEPTANCE {line}");
+}
+
+/// The acceptance build's driver, from the file `SPANWIRE_ACCEPTANCE_DRIVER` names; it runs in every page the app loads.
+#[cfg(feature = "acceptance")]
+fn driver() -> String {
+    std::env::var("SPANWIRE_ACCEPTANCE_DRIVER")
+        .ok()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .unwrap_or_default()
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![
-            door_stations,
-            door_request,
-            hub_signed_in,
-            hub_sign_in,
-            hub_sign_out,
-            hub_request,
-            hub_stream_open,
-            hub_stream_close
-        ])
+        .invoke_handler(handlers())
         .setup(|app| {
             let handle = app.handle().clone();
             let builder =
@@ -193,6 +231,8 @@ fn main() {
                         }
                         false
                     });
+            #[cfg(feature = "acceptance")]
+            let builder = builder.initialization_script(driver());
             #[cfg(target_os = "macos")]
             let builder = builder
                 .title_bar_style(tauri::TitleBarStyle::Overlay)
