@@ -32,8 +32,10 @@ pub trait Vault: Send + Sync {
 }
 
 /// The system's keychain (macOS Keychain, Windows Credential Manager), under the app's identifier.
+#[cfg_attr(feature = "acceptance", allow(dead_code))]
 pub struct Keychain;
 
+#[cfg_attr(feature = "acceptance", allow(dead_code))]
 impl Keychain {
     fn entry(key: &str) -> Result<keyring::Entry, String> {
         keyring::Entry::new("app.spanwire.native", key).map_err(|e| e.to_string())
@@ -53,6 +55,25 @@ impl Vault for Keychain {
         if let Ok(e) = Self::entry(key) {
             let _ = e.delete_credential();
         }
+    }
+}
+
+/// A vault in memory: the tests', and the acceptance build's, which must leave the keychain alone.
+#[cfg(any(test, feature = "acceptance"))]
+#[derive(Default)]
+pub struct Memory(std::sync::Mutex<std::collections::HashMap<String, String>>);
+
+#[cfg(any(test, feature = "acceptance"))]
+impl Vault for Memory {
+    fn get(&self, key: &str) -> Option<String> {
+        self.0.lock().unwrap().get(key).cloned()
+    }
+    fn set(&self, key: &str, value: &str) -> Result<(), String> {
+        self.0.lock().unwrap().insert(key.into(), value.into());
+        Ok(())
+    }
+    fn delete(&self, key: &str) {
+        self.0.lock().unwrap().remove(key);
     }
 }
 
@@ -560,22 +581,6 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
     use std::sync::Mutex;
-
-    #[derive(Default)]
-    struct Memory(Mutex<HashMap<String, String>>);
-
-    impl Vault for Memory {
-        fn get(&self, key: &str) -> Option<String> {
-            self.0.lock().unwrap().get(key).cloned()
-        }
-        fn set(&self, key: &str, value: &str) -> Result<(), String> {
-            self.0.lock().unwrap().insert(key.into(), value.into());
-            Ok(())
-        }
-        fn delete(&self, key: &str) {
-            self.0.lock().unwrap().remove(key);
-        }
-    }
 
     /// What the fake hub saw and how it behaves.
     #[derive(Default)]

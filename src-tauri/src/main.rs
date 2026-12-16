@@ -9,6 +9,7 @@ mod hub;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{Emitter, Manager, Url, WebviewUrl, WebviewWindowBuilder};
+#[cfg(not(feature = "acceptance"))]
 use tauri_plugin_opener::OpenerExt;
 
 /// Every station with an open door, as the page's `spanwireNative.stations`.
@@ -141,6 +142,26 @@ fn bundled(url: &Url) -> bool {
     }
 }
 
+/// Opens an address outside the app, in the system browser.
+#[cfg(not(feature = "acceptance"))]
+fn browse(app: &tauri::AppHandle, url: &str) -> Result<(), String> {
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+/// The acceptance build has no browser: it says what it would open, on stdout for the test, and follows it as a
+/// browser would, so the test's hub can answer sign-in by sending the browser back to the app.
+#[cfg(feature = "acceptance")]
+fn browse(_: &tauri::AppHandle, url: &str) -> Result<(), String> {
+    println!("ACCEPTANCE opened {url}");
+    let url = url.to_string();
+    std::thread::spawn(move || {
+        let _ = reqwest::blocking::get(url);
+    });
+    Ok(())
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -168,7 +189,7 @@ fn main() {
                         }
                         // Anything else is the system browser's: the hub's pages, links in a chat.
                         if matches!(url.scheme(), "http" | "https" | "mailto") {
-                            let _ = handle.opener().open_url(url.as_str(), None::<&str>);
+                            let _ = browse(&handle, url.as_str());
                         }
                         false
                     });
@@ -181,15 +202,14 @@ fn main() {
             let base =
                 std::env::var("SPANWIRE_HUB_URL").unwrap_or_else(|_| hub::DEFAULT_HUB.into());
             let (opener, events) = (app.handle().clone(), window.clone());
+            #[cfg(not(feature = "acceptance"))]
+            let vault = std::sync::Arc::new(hub::Keychain);
+            #[cfg(feature = "acceptance")]
+            let vault = std::sync::Arc::new(hub::Memory::default());
             let hub = hub::Hub::new(
                 &base,
-                std::sync::Arc::new(hub::Keychain),
-                move |url| {
-                    opener
-                        .opener()
-                        .open_url(url, None::<&str>)
-                        .map_err(|e| e.to_string())
-                },
+                vault,
+                move |url| browse(&opener, url),
                 move |signed_in| {
                     let _ = events.emit("hub:signed-in", signed_in);
                 },
