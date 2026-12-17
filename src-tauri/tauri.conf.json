@@ -3,7 +3,7 @@
   "productName": "Spanwire",
   "version": "0.1.0",
   "identifier": "app.spanwire.native",
-  "build": { "frontendDist": "../dist" },
+  "build": { "frontendDist": "../web" },
   "app": {
     "windows": [],
     "security": {
