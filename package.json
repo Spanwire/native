@@ -8,7 +8,7 @@
     "format": "prettier --write . && cargo fmt --manifest-path src-tauri/Cargo.toml",
     "format:check": "prettier --check . && cargo fmt --manifest-path src-tauri/Cargo.toml --check",
     "acceptance:build": "tauri build --debug --no-bundle --features acceptance --config src-tauri/tauri.acceptance.conf.json",
-    "acceptance": "npm run acceptance:build && node --test acceptance/"
+    "acceptance": "npm run acceptance:build && node --test acceptance/*.test.mjs"
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.13.1",

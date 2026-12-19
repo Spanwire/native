@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@v7
       - run: cargo test
         working-directory: src-tauri
-      - run: node --test src-tauri/src/
+      - run: node --test src-tauri/src/*.test.mjs
 
   acceptance:
     name: Acceptance
