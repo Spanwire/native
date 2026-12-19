@@ -12,11 +12,16 @@ function app({ refuse = [] } = {}) {
   const listeners = {};
   const callbacks = [];
   const timers = [];
+  const classes = new Set();
+  const classList = {
+    add: (...names) => names.forEach((n) => classes.add(n)),
+    toggle: (name, on) => (on ? classes.add(name) : classes.delete(name)),
+  };
   const window = new EventTarget();
   const context = {
     window,
     navigator: { userAgent: "Macintosh" },
-    document: { documentElement: { classList: { add() {} } } },
+    document: { documentElement: { classList } },
     crypto,
     EventTarget,
     Event,
@@ -37,7 +42,7 @@ function app({ refuse = [] } = {}) {
   const emit = (event, payload) => listeners[event]({ payload });
   const opened = () => invoked.filter((i) => i.cmd === "hub_stream_open").map((i) => i.args);
   const tick = () => new Promise((r) => setImmediate(r));
-  return { native: window.spanwireNative, invoked, emit, opened, timers, tick };
+  return { native: window.spanwireNative, invoked, emit, opened, timers, tick, classes };
 }
 
 /** Follows a stream as client/hub.ts does, with what it got and the states it went through. */
@@ -123,4 +128,13 @@ test("a stream the app refuses to open is lost for good", async () => {
   await tick();
   assert.deepEqual(states, ["lost"]);
   assert.equal(timers.length, 0);
+});
+
+test("the page's <html> says it is in the app on its platform, and in full screen while the window is", () => {
+  const { emit, classes } = app();
+  assert.deepEqual([...classes], ["spanwire-native", "macos"]);
+  emit("window:fullscreen", true);
+  assert.ok(classes.has("fullscreen"));
+  emit("window:fullscreen", false);
+  assert.ok(!classes.has("fullscreen"));
 });
