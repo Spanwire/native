@@ -12,6 +12,12 @@ use tauri::{Emitter, Manager, Url, WebviewUrl, WebviewWindowBuilder};
 #[cfg(not(feature = "acceptance"))]
 use tauri_plugin_opener::OpenerExt;
 
+/// Where the macOS window buttons sit: centered in the web UI's 52 px top row (the buttons are 14 px tall).
+#[cfg(target_os = "macos")]
+const TRAFFIC_LIGHTS_X: f64 = 20.0;
+#[cfg(target_os = "macos")]
+const TRAFFIC_LIGHTS_Y: f64 = 19.0;
+
 /// Every station with an open door, as the page's `spanwireNative.stations`.
 #[tauri::command]
 fn door_stations(doors: tauri::State<'_, door::Doors>) -> Value {
@@ -236,8 +242,24 @@ fn main() {
             #[cfg(target_os = "macos")]
             let builder = builder
                 .title_bar_style(tauri::TitleBarStyle::Overlay)
-                .hidden_title(true);
+                .hidden_title(true)
+                // The window buttons centered in the web UI's top row in the app, 52 px tall (Spanwire/web's
+                // `html.spanwire-native.macos`), as macOS apps with their own toolbar place them.
+                .traffic_light_position(tauri::LogicalPosition::new(
+                    TRAFFIC_LIGHTS_X,
+                    TRAFFIC_LIGHTS_Y,
+                ));
             let window = builder.build()?;
+            // macOS hides the window buttons in full screen: the page then takes back the room it leaves them.
+            #[cfg(target_os = "macos")]
+            {
+                let w = window.clone();
+                window.on_window_event(move |e| {
+                    if let tauri::WindowEvent::Resized(_) = e {
+                        let _ = w.emit("window:fullscreen", w.is_fullscreen().unwrap_or(false));
+                    }
+                });
+            }
 
             let base =
                 std::env::var("SPANWIRE_HUB_URL").unwrap_or_else(|_| hub::DEFAULT_HUB.into());
