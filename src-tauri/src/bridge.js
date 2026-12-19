@@ -1,0 +1,135 @@
+// The bridge (ADR 0069 in Spanwire/spanwire): what the app adds to its page before the page's own scripts.
+// - window.spanwireNative.stations: this machine's stations by their door's name, { hello, sessions, error }.
+// - "spanwire:local" on window, after every change of the stations (detail: the stations).
+// - "spanwire:acp" on window, for each batch a station relays (detail: { station, messages }).
+// - window.spanwireNative.request(station, action, args): one request to a station's door, resolving with its
+//   response frame ({ ok, result } or { error }).
+// - window.spanwireNative.hub: the hub, through the app, which holds the token (the page never does).
+//   - signedIn: whether the person is signed in; "spanwire:hub" on window after every change (detail: { signedIn }).
+//   - signIn(): sign-in in the system browser, resolving once the app has its tokens; signOut().
+//   - request(method, path, body): a call to the hub's /api/v1, resolving with { status, body }, as fetch would. Signed
+//     out (no token, or the hub no longer takes it) it resolves with { status: 401, body: { error: "not signed in" } };
+//     it rejects only when the hub can't be reached.
+//   - stream(path, events, on, state): follows one of the hub's live streams (path under /api/live, the hub's
+//     live.md) until the returned function is called. on(event, data) gets each of the named events with its data
+//     parsed; state("live" | "connecting" | "lost") says how the connection goes, as the web UI's client/hub.ts reads
+//     an EventSource. A lost connection is tried again with the last event's id; a refusal (not signed in, not
+//     found) ends it for good.
+// - <html class="spanwire-native macos|windows|linux">, for the web UI's own look inside the app.
+(() => {
+  if (window.spanwireNative) return;
+  const { invoke } = window.__TAURI_INTERNALS__;
+  const listen = (event, handler) =>
+    invoke("plugin:event|listen", { event, target: { kind: "Any" }, handler: window.__TAURI_INTERNALS__.transformCallback(handler) });
+  const ua = navigator.userAgent;
+  const platform = /Mac/.test(ua) ? "macos" : /Windows/.test(ua) ? "windows" : "linux";
+
+  let stations = {};
+  let signedIn = false;
+  const setSignedIn = (next) => {
+    signedIn = next;
+    window.dispatchEvent(new CustomEvent("spanwire:hub", { detail: { signedIn } }));
+  };
+  const parse = (data) => {
+    try {
+      return JSON.parse(data);
+    } catch {
+      return data;
+    }
+  };
+  // The live streams by their id; each connection gets a new one, so a late event of a closed one finds nothing.
+  const streams = new Map();
+  class HubStream extends EventTarget {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    static CLOSED = 2;
+    #id = null;
+    #last = "";
+    constructor(path) {
+      super();
+      this.url = path;
+      this.withCredentials = false;
+      this.readyState = HubStream.CONNECTING;
+      this.onopen = this.onmessage = this.onerror = null;
+      this.#connect();
+    }
+    #fire(event) {
+      const handler = this[`on${event.type}`];
+      if (typeof handler === "function") handler.call(this, event);
+      this.dispatchEvent(event);
+    }
+    #connect() {
+      const id = crypto.randomUUID();
+      this.#id = id;
+      streams.set(id, this);
+      invoke("hub_stream_open", { id, path: this.url, lastEventId: this.#last || null }).catch(() =>
+        this.got({ id, kind: "end", retry: false }),
+      );
+    }
+    got(p) {
+      if (p.id !== this.#id || this.readyState === HubStream.CLOSED) return;
+      if (p.kind === "open") {
+        this.readyState = HubStream.OPEN;
+        this.#fire(new Event("open"));
+      } else if (p.kind === "event") {
+        this.#last = p.lastEventId;
+        this.#fire(new MessageEvent(p.event, { data: p.data, lastEventId: p.lastEventId }));
+      } else if (p.kind === "end") {
+        streams.delete(p.id);
+        this.#id = null;
+        if (p.retry) {
+          this.readyState = HubStream.CONNECTING;
+          this.#fire(new Event("error"));
+          setTimeout(() => this.readyState === HubStream.CONNECTING && this.#connect(), 3000);
+        } else {
+          this.readyState = HubStream.CLOSED;
+          this.#fire(new Event("error"));
+        }
+      }
+    }
+    close() {
+      this.readyState = HubStream.CLOSED;
+      if (this.#id) {
+        streams.delete(this.#id);
+        invoke("hub_stream_close", { id: this.#id }).catch(() => {});
+        this.#id = null;
+      }
+    }
+  }
+  const hub = Object.freeze({
+    get signedIn() {
+      return signedIn;
+    },
+    signIn: () => invoke("hub_sign_in"),
+    signOut: () => invoke("hub_sign_out"),
+    request: (method, path, body) => invoke("hub_request", { method, path, body: body ?? null }),
+    stream: (path, events, on, state = () => {}) => {
+      const source = new HubStream(path);
+      source.onopen = () => state("live");
+      source.onerror = () => state(source.readyState === HubStream.CLOSED ? "lost" : "connecting");
+      for (const event of events) source.addEventListener(event, (e) => on(event, parse(e.data)));
+      return () => source.close();
+    },
+  });
+  const native = {
+    hub,
+    platform,
+    get stations() {
+      return stations;
+    },
+    request: (station, action, args) => invoke("door_request", { station, action, args }),
+  };
+  const setStations = (next) => {
+    stations = next;
+    window.dispatchEvent(new CustomEvent("spanwire:local", { detail: stations }));
+  };
+  window.spanwireNative = Object.freeze(native);
+
+  document.documentElement.classList.add("spanwire-native", platform);
+  listen("door:stations", (e) => setStations(e.payload));
+  listen("door:acp", (e) => window.dispatchEvent(new CustomEvent("spanwire:acp", { detail: e.payload })));
+  listen("hub:signed-in", (e) => setSignedIn(e.payload));
+  listen("hub:stream", (e) => streams.get(e.payload.id)?.got(e.payload));
+  invoke("door_stations").then(setStations, () => {});
+  invoke("hub_signed_in").then(setSignedIn, () => {});
+})();

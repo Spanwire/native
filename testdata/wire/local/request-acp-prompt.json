@@ -1,0 +1,22 @@
+{
+  "type": "request",
+  "id": "0d3b7e21-5c8a-4f96-b1e2-7a4c6d9f0e38",
+  "action": "acp",
+  "args": {
+    "sessionId": "8b0c6f2e-4d1a-4c3b-9e7f-2a5d1c0b9e84",
+    "message": {
+      "jsonrpc": "2.0",
+      "id": "sw-4f1c9a2b-7d3e-4b8a-9c61-2e5f0a7b3d94",
+      "method": "session/prompt",
+      "params": {
+        "sessionId": "8b0c6f2e-4d1a-4c3b-9e7f-2a5d1c0b9e84",
+        "prompt": [
+          {
+            "type": "text",
+            "text": "Also run the linter before you push."
+          }
+        ]
+      }
+    }
+  }
+}

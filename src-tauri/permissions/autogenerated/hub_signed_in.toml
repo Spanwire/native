@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-hub-signed-in"
+description = "Enables the hub_signed_in command without any pre-configured scope."
+commands.allow = ["hub_signed_in"]
+
+[[permission]]
+identifier = "deny-hub-signed-in"
+description = "Denies the hub_signed_in command without any pre-configured scope."
+commands.deny = ["hub_signed_in"]

@@ -1,0 +1,64 @@
+name: CI
+
+# Everything runs on GitHub's macOS runners, free for a public repository: the app is built with Xcode's toolchain, and a pull request from
+# outside never runs on one of our Macs. Windows and Linux builds come with those platforms.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Checks
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: src-tauri }
+      - run: rustup component add rustfmt clippy
+      - run: npm ci
+      - run: npm run format:check
+      - run: cargo clippy --all-targets -- -D warnings
+        working-directory: src-tauri
+      - run: cargo clippy --all-targets --features acceptance -- -D warnings
+        working-directory: src-tauri
+
+  test:
+    name: Tests
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: src-tauri }
+      - run: cargo test
+        working-directory: src-tauri
+      - run: node --test src-tauri/src/*.test.mjs
+
+  acceptance:
+    name: Acceptance
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: src-tauri }
+      - run: npm ci
+      # The app in a window against the test's hub.
+      - run: npm run acceptance
+
+  build:
+    name: Build
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: src-tauri }
+      - run: npm ci
+      # Unsigned: signing waits for the Apple Developer account (Developer ID, notarization).
+      - run: npm run build

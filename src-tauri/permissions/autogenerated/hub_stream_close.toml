@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-hub-stream-close"
+description = "Enables the hub_stream_close command without any pre-configured scope."
+commands.allow = ["hub_stream_close"]
+
+[[permission]]
+identifier = "deny-hub-stream-close"
+description = "Denies the hub_stream_close command without any pre-configured scope."
+commands.deny = ["hub_stream_close"]
