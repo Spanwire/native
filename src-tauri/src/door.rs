@@ -6,11 +6,12 @@
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 /// Where the stations' doors are on this platform. Only macOS has them so far (station ADR 0017).
 pub fn default_folder() -> PathBuf {
@@ -26,6 +27,21 @@ pub fn default_folder() -> PathBuf {
 
 /// How long a request waits for the door's response.
 const ANSWER_WITHIN: Duration = Duration::from_secs(30);
+
+/// The pause before a door that refused the app is knocked on again; it doubles with each refusal, up to `LAST_RETRY`.
+const FIRST_RETRY: Duration = Duration::from_secs(3);
+const LAST_RETRY: Duration = Duration::from_secs(60);
+
+/// The pause after one more refusal.
+fn next_retry(wait: Duration) -> Duration {
+    (wait * 2).min(LAST_RETRY)
+}
+
+/// A socket file as it is now: a station that restarts opens a new one in the old one's place.
+fn identity(path: &Path) -> Option<(u64, SystemTime)> {
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.ino(), m.modified().ok()?))
+}
 
 /// What the doors tell the app, for the page.
 pub enum Event {
@@ -43,6 +59,28 @@ struct Station {
     error: Option<String>,
     writer: Option<UnixStream>,
     waiting: HashMap<String, Sender<Value>>,
+    /// While the app is connected or connecting to the door, so one door gets one connection.
+    connecting: bool,
+    /// After a refusal: the socket as it was, the pause that followed, and when the door is knocked on again.
+    refused: Option<Refused>,
+}
+
+struct Refused {
+    socket: Option<(u64, SystemTime)>,
+    wait: Duration,
+    again: Instant,
+}
+
+impl Station {
+    /// Whether to connect again to a door the app knows: one that refused it, once its socket was replaced (its station
+    /// restarted) or its pause is over; never while a connection is open or being made.
+    fn knock(&self, path: &Path) -> bool {
+        match &self.refused {
+            _ if self.connecting => false,
+            None => false,
+            Some(r) => identity(path) != r.socket || Instant::now() >= r.again,
+        }
+    }
 }
 
 /// Every station of this machine with an open door.
@@ -62,8 +100,8 @@ impl Doors {
         }
     }
 
-    /// Connects to every door in the folder it isn't connected to yet; called again now and then, since a door opens
-    /// and closes with its station.
+    /// Connects to every door in the folder it isn't connected to yet, and again to one that refused the app once its
+    /// station restarted or its pause is over; called again now and then, since a door opens and closes with its station.
     pub fn scan(&self) {
         let Ok(entries) = std::fs::read_dir(&self.folder) else {
             return;
@@ -79,10 +117,12 @@ impl Doors {
                 .to_string();
             {
                 let mut all = self.stations.lock().unwrap();
-                if all.contains_key(&name) {
+                let known = all.contains_key(&name);
+                let st = all.entry(name.clone()).or_default();
+                if known && !st.knock(&path) {
                     continue;
                 }
-                all.insert(name.clone(), Station::default());
+                st.connecting = true;
             }
             let doors = self.clone();
             std::thread::spawn(move || doors.read(&name, &path));
@@ -101,7 +141,7 @@ impl Doors {
     fn read(&self, name: &str, path: &Path) {
         let stream = match UnixStream::connect(path) {
             Ok(s) => s,
-            Err(e) => return self.closed(name, Some(format!("cannot connect: {e}"))),
+            Err(e) => return self.closed(name, path, Some(format!("cannot connect: {e}"))),
         };
         if let Some(st) = self.stations.lock().unwrap().get_mut(name) {
             st.writer = stream.try_clone().ok();
@@ -114,7 +154,11 @@ impl Doors {
             };
             greeted = true;
             match frame["type"].as_str() {
-                Some("hello") => self.update(name, |st| st.hello = frame),
+                Some("hello") => self.update(name, |st| {
+                    st.hello = frame;
+                    st.error = None;
+                    st.refused = None;
+                }),
                 Some("sessions") => self.update(name, |st| {
                     st.sessions = frame["snapshot"]["sessions"]
                         .as_array()
@@ -143,7 +187,7 @@ impl Doors {
         let reason = (!greeted).then(|| {
             "the door didn't let this app in: is it signed as the station expects?".to_string()
         });
-        self.closed(name, reason);
+        self.closed(name, path, reason);
     }
 
     fn update(&self, name: &str, change: impl FnOnce(&mut Station)) {
@@ -153,8 +197,9 @@ impl Doors {
         (self.event)(Event::Stations(self.snapshot()));
     }
 
-    /// A station that stopped is forgotten; one whose door refused the app stays, with the reason.
-    fn closed(&self, name: &str, refused: Option<String>) {
+    /// A station that stopped is forgotten; one whose door refused the app stays, with the reason, and is knocked on
+    /// again after a pause that grows with each refusal, or at once when its socket is replaced.
+    fn closed(&self, name: &str, path: &Path, refused: Option<String>) {
         {
             let mut all = self.stations.lock().unwrap();
             match refused {
@@ -163,9 +208,19 @@ impl Doors {
                 }
                 Some(reason) => {
                     if let Some(st) = all.get_mut(name) {
+                        let wait = st
+                            .refused
+                            .as_ref()
+                            .map_or(FIRST_RETRY, |r| next_retry(r.wait));
                         st.writer = None;
                         st.waiting.clear();
                         st.error = Some(reason);
+                        st.connecting = false;
+                        st.refused = Some(Refused {
+                            socket: identity(path),
+                            wait,
+                            again: Instant::now() + wait,
+                        });
                     }
                 }
             }
@@ -215,6 +270,7 @@ impl Doors {
 mod tests {
     use super::*;
     use std::os::unix::net::UnixListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc::Receiver;
 
     /// A fixture of Spanwire's local-door wire.
@@ -251,14 +307,18 @@ mod tests {
         });
     }
 
-    /// A door that closes every connection at once, as the station's does to an unsigned peer.
-    fn shut_door(folder: &Path, name: &str) {
+    /// A door that closes every connection at once, as the station's does to an unsigned peer; counts the knocks.
+    fn shut_door(folder: &Path, name: &str) -> Arc<AtomicUsize> {
         let listener = UnixListener::bind(folder.join(format!("{name}.sock"))).unwrap();
+        let knocks = Arc::new(AtomicUsize::new(0));
+        let counted = knocks.clone();
         std::thread::spawn(move || {
             for conn in listener.incoming().flatten() {
+                counted.fetch_add(1, Ordering::SeqCst);
                 drop(conn);
             }
         });
+        knocks
     }
 
     fn doors(folder: &Path) -> (Doors, Receiver<Value>) {
@@ -343,6 +403,46 @@ mod tests {
             .unwrap()
             .contains("signed"));
         assert!(doors.request("apple", "history", json!({})).is_err());
+    }
+
+    #[test]
+    fn a_refused_door_that_opens_again_is_let_in_without_restarting_the_app() {
+        let dir = tempfile::tempdir().unwrap();
+        shut_door(dir.path(), "personal");
+        let (doors, rx) = doors(dir.path());
+        doors.scan();
+        until(&rx, |e| !e["stations"]["personal"]["error"].is_null());
+        // The station restarts as a build that lets the app in: a new socket in the old one's place.
+        std::fs::remove_file(dir.path().join("personal.sock")).unwrap();
+        door(dir.path(), "personal", |_| json!({}));
+        doors.scan();
+        let e = until(&rx, |e| {
+            e["stations"]["personal"]["hello"]["name"] == "devbox"
+        });
+        assert!(e["stations"]["personal"]["error"].is_null());
+    }
+
+    #[test]
+    fn a_door_that_keeps_refusing_is_not_knocked_on_in_a_tight_loop() {
+        let dir = tempfile::tempdir().unwrap();
+        let knocks = shut_door(dir.path(), "apple");
+        let (doors, rx) = doors(dir.path());
+        doors.scan();
+        until(&rx, |e| !e["stations"]["apple"]["error"].is_null());
+        for _ in 0..20 {
+            doors.scan();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(knocks.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn the_pause_before_knocking_again_grows_to_a_limit() {
+        let waits: Vec<u64> = std::iter::successors(Some(FIRST_RETRY), |w| Some(next_retry(*w)))
+            .take(7)
+            .map(|w| w.as_secs())
+            .collect();
+        assert_eq!(waits, [3, 6, 12, 24, 48, 60, 60]);
     }
 
     #[test]
