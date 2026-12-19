@@ -12,11 +12,14 @@ use tauri::{Emitter, Manager, Url, WebviewUrl, WebviewWindowBuilder};
 #[cfg(not(feature = "acceptance"))]
 use tauri_plugin_opener::OpenerExt;
 
-/// Where the macOS window buttons sit: centered in the web UI's 52 px top row (the buttons are 14 px tall).
+/// Where the macOS window buttons sit: centered in the web UI's 52 px top row. tao makes the buttons' title bar view
+/// 14 px (a button) + Y tall and leaves each button where AppKit put it in that view, about 9 px above its bottom on
+/// macOS 26, so the buttons' center is Y + 14 - 9 - 7 from the top: 28 puts it at 26, the row's center. With 19 it
+/// was at 17, above the side bar's mark.
 #[cfg(target_os = "macos")]
 const TRAFFIC_LIGHTS_X: f64 = 20.0;
 #[cfg(target_os = "macos")]
-const TRAFFIC_LIGHTS_Y: f64 = 19.0;
+const TRAFFIC_LIGHTS_Y: f64 = 28.0;
 
 /// Every station with an open door, as the page's `spanwireNative.stations`.
 #[tauri::command]
