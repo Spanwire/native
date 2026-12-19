@@ -75,6 +75,17 @@ struct Refused {
 }
 
 impl Station {
+    /// Holds a request the station waits on the person for; a repeated one replaces the one it had.
+    fn hold(&mut self, frame: Value) {
+        self.settle(&frame);
+        self.pending.push(frame);
+    }
+
+    /// Drops a request the station settled.
+    fn settle(&mut self, frame: &Value) {
+        self.pending.retain(|p| p["id"] != frame["id"]);
+    }
+
     /// Whether to connect again to a door the app knows: one that refused it, once its socket was replaced (its station
     /// restarted) or its pause is over; never while a connection is open or being made.
     fn knock(&self, path: &Path) -> bool {
@@ -156,48 +167,48 @@ impl Doors {
                 continue;
             };
             greeted = true;
-            match frame["type"].as_str() {
-                Some("hello") => self.update(name, |st| {
-                    st.hello = frame;
-                    st.error = None;
-                    st.refused = None;
-                }),
-                Some("sessions") => self.update(name, |st| {
-                    st.sessions = frame["snapshot"]["sessions"]
-                        .as_array()
-                        .cloned()
-                        .unwrap_or_default()
-                }),
-                Some("pending") => self.update(name, |st| {
-                    st.pending.retain(|p| p["id"] != frame["id"]);
-                    st.pending.push(frame);
-                }),
-                Some("settled") => self.update(name, |st| {
-                    st.pending.retain(|p| p["id"] != frame["id"]);
-                }),
-                Some("acp") => (self.event)(Event::Acp(
-                    json!({ "station": name, "messages": frame["messages"] }),
-                )),
-                Some("response") => {
-                    let waiter = frame["id"].as_str().and_then(|id| {
-                        self.stations
-                            .lock()
-                            .unwrap()
-                            .get_mut(name)
-                            .and_then(|st| st.waiting.remove(id))
-                    });
-                    if let Some(tx) = waiter {
-                        let _ = tx.send(frame);
-                    }
-                }
-                _ => {}
-            }
+            self.frame(name, frame);
         }
         // The door closes at once on a peer it doesn't accept, before any hello.
         let reason = (!greeted).then(|| {
             "the door didn't let this app in: is it signed as the station expects?".to_string()
         });
         self.closed(name, path, reason);
+    }
+
+    /// Takes one frame of a station's door into its state, or hands it to whoever waits for it.
+    fn frame(&self, name: &str, frame: Value) {
+        match frame["type"].as_str() {
+            Some("hello") => self.update(name, |st| {
+                st.hello = frame;
+                st.error = None;
+                st.refused = None;
+            }),
+            Some("sessions") => self.update(name, |st| {
+                st.sessions = frame["snapshot"]["sessions"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+            }),
+            Some("pending") => self.update(name, |st| st.hold(frame)),
+            Some("settled") => self.update(name, |st| st.settle(&frame)),
+            Some("acp") => (self.event)(Event::Acp(
+                json!({ "station": name, "messages": frame["messages"] }),
+            )),
+            Some("response") => {
+                let waiter = frame["id"].as_str().and_then(|id| {
+                    self.stations
+                        .lock()
+                        .unwrap()
+                        .get_mut(name)
+                        .and_then(|st| st.waiting.remove(id))
+                });
+                if let Some(tx) = waiter {
+                    let _ = tx.send(frame);
+                }
+            }
+            _ => {}
+        }
     }
 
     fn update(&self, name: &str, change: impl FnOnce(&mut Station)) {
