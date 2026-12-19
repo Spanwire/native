@@ -20,6 +20,8 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: src-tauri }
       - run: rustup component add rustfmt clippy
       - run: npm ci
       - run: npm run format:check
@@ -33,6 +35,8 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: src-tauri }
       - run: cargo test
         working-directory: src-tauri
       - run: node --test src-tauri/src/*.test.mjs
@@ -42,6 +46,8 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: src-tauri }
       - run: npm ci
       # The app in a window against the test's hub.
       - run: npm run acceptance
@@ -51,6 +57,8 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: src-tauri }
       - run: npm ci
       # Unsigned: signing waits for the Apple Developer account (Developer ID, notarization).
       - run: npm run build
