@@ -55,6 +55,9 @@ pub enum Event {
 struct Station {
     hello: Value,
     sessions: Vec<Value>,
+    /// The sends and searches the station holds for the person's approval (door protocol 3), in the order it held
+    /// them; each leaves with its `settled`.
+    pending: Vec<Value>,
     /// Why the door is closed to this app, when it is.
     error: Option<String>,
     writer: Option<UnixStream>,
@@ -165,6 +168,13 @@ impl Doors {
                         .cloned()
                         .unwrap_or_default()
                 }),
+                Some("pending") => self.update(name, |st| {
+                    st.pending.retain(|p| p["id"] != frame["id"]);
+                    st.pending.push(frame);
+                }),
+                Some("settled") => self.update(name, |st| {
+                    st.pending.retain(|p| p["id"] != frame["id"]);
+                }),
                 Some("acp") => (self.event)(Event::Acp(
                     json!({ "station": name, "messages": frame["messages"] }),
                 )),
@@ -214,6 +224,7 @@ impl Doors {
                             .map_or(FIRST_RETRY, |r| next_retry(r.wait));
                         st.writer = None;
                         st.waiting.clear();
+                        st.pending.clear();
                         st.error = Some(reason);
                         st.connecting = false;
                         st.refused = Some(Refused {
@@ -228,14 +239,19 @@ impl Doors {
         (self.event)(Event::Stations(self.snapshot()));
     }
 
-    /// Every station by its door's name: `{ hello, sessions, error }`.
+    /// Every station by its door's name: `{ hello, sessions, pending, error }`.
     pub fn snapshot(&self) -> Value {
         let all = self.stations.lock().unwrap();
         let mut out = Map::new();
         for (name, st) in all.iter() {
             out.insert(
                 name.clone(),
-                json!({ "hello": st.hello, "sessions": st.sessions, "error": st.error }),
+                json!({
+                    "hello": st.hello,
+                    "sessions": st.sessions,
+                    "pending": st.pending,
+                    "error": st.error
+                }),
             );
         }
         Value::Object(out)
@@ -293,6 +309,9 @@ mod tests {
                         fixture("hello.json"),
                         fixture("sessions.json"),
                         fixture("acp.json"),
+                        fixture("pending.json"),
+                        fixture("pending-search.json"),
+                        fixture("settled.json"),
                     ] {
                         writeln!(w, "{f}").unwrap();
                     }
@@ -362,6 +381,24 @@ mod tests {
             fixture("sessions.json")["snapshot"]["sessions"]
         );
         assert!(st["error"].is_null());
+    }
+
+    #[test]
+    fn held_sends_reach_the_page_until_they_are_settled() {
+        let dir = tempfile::tempdir().unwrap();
+        door(dir.path(), "devbox", |_| json!({}));
+        let (doors, rx) = doors(dir.path());
+        doors.scan();
+        // pending.json is settled (settled.json); pending-search.json still waits
+        let e = until(&rx, |e| {
+            e["stations"]["devbox"]["pending"]
+                .as_array()
+                .is_some_and(|p| p.len() == 1 && p[0]["kind"] == "search")
+        });
+        assert_eq!(
+            e["stations"]["devbox"]["pending"][0],
+            fixture("pending-search.json")
+        );
     }
 
     #[test]
