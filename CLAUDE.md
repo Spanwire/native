@@ -8,7 +8,7 @@ Spanwire's apps: the web UI bundled in a Tauri app (Rust), with this machine's s
 npm ci
 npm run build                                   # the macOS app, unsigned
 (cd src-tauri && cargo test)                    # the door client against testdata/wire/local, the hub client against a fake hub
-node --test src-tauri/src/                      # the bridge's live streams against a fake of Tauri's IPC
+node --test src-tauri/src/*.test.mjs        # the bridge's live streams against a fake of Tauri's IPC
 npm run acceptance                              # the app with its web UI in a window against a fake hub (#318): sign-in, the Sessions page live, no token in the page
 scripts/web.sh <commit>                         # the web UI's app build (Spanwire/web's build:native) into web/, pinned in web/VERSION
 (cd src-tauri && cargo clippy --all-targets -- -D warnings)

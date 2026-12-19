@@ -17,7 +17,7 @@ permissions:
 jobs:
   cla:
     if: github.event_name == 'pull_request_target' || github.event.issue.pull_request
-    runs-on: [self-hosted, Linux, docker]
+    runs-on: ubuntu-latest
     steps:
       - uses: contributor-assistant/github-action@v2.6.1
         env:
