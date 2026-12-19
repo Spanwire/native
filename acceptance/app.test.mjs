@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { startHub } from "./hub.mjs";
 
@@ -28,16 +29,15 @@ test("signed in, the app shows the hub's stations and sessions live, and no toke
   t.after(() => clearTimeout(timer));
   const done = new Promise((resolve, reject) => {
     const fail = (why) => reject(new Error(`${why}; the app said:\n${out.slice(-4000)}`));
-    child.stdout.on("data", (d) => {
-      out += d;
-      for (const line of String(d).split("\n")) {
-        const m = line.match(/^ACCEPTANCE (\{.*\})$/);
-        if (!m) continue;
-        const step = JSON.parse(m[1]);
-        steps.push(step);
-        if (step.kind === "failed" || step.kind === "error") fail(`${step.kind} on ${step.path}: ${step.step ?? ""} ${step.message}`);
-        if (step.kind === "done") resolve();
-      }
+    // Whole lines: a long report can arrive in more than one chunk.
+    createInterface({ input: child.stdout }).on("line", (line) => {
+      out += `${line}\n`;
+      const m = line.match(/^ACCEPTANCE (\{.*\})$/);
+      if (!m) return;
+      const step = JSON.parse(m[1]);
+      steps.push(step);
+      if (step.kind === "failed" || step.kind === "error") fail(`${step.kind} on ${step.path}: ${step.step ?? ""} ${step.message}`);
+      if (step.kind === "done") resolve();
     });
     child.stderr.on("data", (d) => (out += d));
     child.on("exit", (code) => fail(`the app ended (${code})`));
