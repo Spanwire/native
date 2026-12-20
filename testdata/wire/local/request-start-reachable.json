@@ -1,0 +1,15 @@
+{
+  "type": "request",
+  "id": "3d7b2a91-5c64-4e0f-8a13-6b9d2e4f7c08",
+  "action": "start",
+  "args": {
+    "prompt": "Fix the flaky login test in webapp and open a pull request",
+    "name": "devbox-4b19",
+    "driven": true,
+    "mode": "auto",
+    "model": null,
+    "folder": "/home/you/projects/webapp",
+    "remoteControl": false,
+    "reachableAs": "apple"
+  }
+}
