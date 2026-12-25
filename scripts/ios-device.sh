@@ -55,6 +55,8 @@ PY
 rust() {
   rustup target add "$target" >/dev/null
   (cd "$root/src-tauri" && IPHONEOS_DEPLOYMENT_TARGET=18.0 cargo build --lib --release --target "$target" --features "$features")
+  # The Xcode project bundles the folder assets, empty and so not in git: a fresh clone has none.
+  mkdir -p "$root/src-tauri/gen/apple/assets"
   mkdir -p "$root/src-tauri/gen/apple/Externals/arm64/release"
   cp "$root/src-tauri/target/$target/release/libspanwire_lib.a" "$root/src-tauri/gen/apple/Externals/arm64/release/libapp.a"
 }
