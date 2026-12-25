@@ -29,6 +29,10 @@ jobs:
         working-directory: src-tauri
       - run: cargo clippy --all-targets --features acceptance -- -D warnings
         working-directory: src-tauri
+      # The iPhone's code (sheet.rs, phone.rs, the keychain) builds only for iOS.
+      - run: rustup target add aarch64-apple-ios-sim
+      - run: cargo clippy --target aarch64-apple-ios-sim --lib -- -D warnings
+        working-directory: src-tauri
 
   test:
     name: Tests
@@ -62,3 +66,15 @@ jobs:
       - run: npm ci
       # Unsigned: signing waits for the Apple Developer account (Developer ID, notarization).
       - run: npm run build
+
+  ios:
+    name: iOS build
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: src-tauri }
+      - run: rustup target add aarch64-apple-ios-sim
+      # The app for the iPhone simulator, unsigned: a simulator runs an unsigned app, so this needs no Apple account. The UI test
+      # (scripts/ios-simulator.sh ui-test) needs a development hub with test data and runs locally only.
+      - run: scripts/ios-simulator.sh build
