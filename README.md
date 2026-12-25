@@ -1,6 +1,6 @@
 # Spanwire
 
-Spanwire's apps: the web UI, bundled in a [Tauri](https://tauri.app) app, with this machine's stations reached straight through their local doors. macOS first; Windows and Linux next, iPhone and Android later. Why, and what it may and may not do: ADR 0069 in Spanwire/spanwire.
+Spanwire's apps: the web UI, bundled in a [Tauri](https://tauri.app) app, with this machine's stations reached straight through their local doors. macOS first, and the iPhone (below); Windows, Linux and Android later. Why, and what it may and may not do: ADR 0069 in Spanwire/spanwire.
 
 - **The web UI is bundled.** The app shows only its own pages; any other address opens in the system browser, so no code from the hub sees a local station's data. `web/` holds the web UI's app build (Spanwire/web's `npm run build:native`) at the commit in `web/VERSION`; `scripts/web.sh <commit>` brings in another one.
 - **This machine's stations** open a local door each (station ADR 0017): a Unix socket in `~/Library/Application Support/Spanwire/stations/` that lets in only Spanwire's signed app. `src-tauri/src/door.rs` is the door's client.
@@ -33,6 +33,51 @@ A station's door lets in only an app signed with the Team ID and app identifier 
 
 4. Run it with a configuration of its own whose `boundary` is `local` (no `url`, no `token`, its own `dataDir`): `/tmp/station-door run --name door-test --config <file>`. Its log says `local door open … signed=true`, and the app shows it under "This Mac".
 5. It installs a launchd service for its driven sessions; remove it afterwards: `launchctl bootout gui/$(id -u)/spanwire-station-sessions-door-test` and delete `~/Library/LaunchAgents/spanwire-station-sessions-door-test.plist`.
+
+## The app on the iPhone
+
+The same app runs on an iPhone, built from the same code (Spanwire/spanwire#464, #465). What only a computer has is left out there: no local stations (the page shows only what the hub may see, and no "This Mac"), no window buttons. It signs in through the iPhone's own sign-in sheet, which comes back to the app's address `app.spanwire.ios:/callback`, with PKCE as on the Mac; the tokens stay in the iPhone's keychain, on this device only (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, never in a backup). The Xcode project is `src-tauri/gen/apple`; the app's identifier on the iPhone is `app.spanwire.ios` (`src-tauri/tauri.ios.conf.json`).
+
+### Once: Xcode and Rust for the iPhone
+
+1. Install Xcode from the Mac App Store and open it once. It asks to install more components: say yes, and tick **iOS** so the iPhone simulator comes with it (later: Xcode → Settings → Components → iOS).
+2. In Terminal, accept Xcode's licence: `sudo xcodebuild -license accept`.
+3. Rust, as for the Mac app above, then its iPhone targets: `rustup target add aarch64-apple-ios aarch64-apple-ios-sim`.
+4. In this folder: `npm ci`.
+
+### In the simulator
+
+No Apple account needed: a simulator runs an unsigned app.
+
+```sh
+scripts/ios-simulator.sh build                     # build/ios-simulator/Spanwire.app
+scripts/ios-simulator.sh run                       # builds it, starts an "iPhone 17" simulator and the app in it, against Spanwire's hub
+scripts/ios-simulator.sh run http://localhost:3300 # the same against a development hub on this Mac
+open -a Simulator                                  # shows the simulator's screen (it also runs without the window)
+```
+
+`SPANWIRE_SIMULATOR="iPhone 17 Pro"` picks another simulator (`xcrun simctl list devices available` lists them). `xcrun simctl io booted screenshot shot.png` takes a screenshot. The simulator keeps running until you quit it: `xcrun simctl shutdown all`.
+
+`scripts/ios-simulator.sh ui-test <hub URL> <Mailpit URL>` drives the app in the simulator (`src-tauri/gen/apple/UITests`): signs in through the sheet with the code it reads from Mailpit, opens a session, answers its permission question, sends a message, opens the side bar with a swipe and signs out, with a screenshot of each step in `build/ios-simulator/screenshots`. It needs a development hub with its test data (Spanwire/spanwire's contract stack with the web UI in front and a fake station; Spanwire/spanwire#465 says how) and empties the simulator's keychain first. It runs on this Mac only, not in CI.
+
+### On your iPhone
+
+The app is signed for your Apple team, and Xcode does the signing itself. With the paid Apple Developer Program the app stays installed; with a free Apple ID ("Personal Team") it works too, but stops opening after 7 days until you install it again.
+
+Once:
+
+1. Xcode → Settings → Apple Accounts → **+**, and sign in with your Apple ID.
+2. Your Team ID: in the same window select your team, or for the paid programme see [developer.apple.com/account](https://developer.apple.com/account) → Membership details. It is ten letters and digits; for a Personal Team, `defaults read com.apple.dt.Xcode IDEProvisioningTeamByIdentifier` shows it too.
+3. On the iPhone: Settings → Privacy & Security → **Developer Mode** on (it restarts). The switch appears once the iPhone has been connected to a Mac with Xcode.
+4. Connect the iPhone with a cable, unlock it, and tap **Trust** when it asks about this Mac.
+
+Then, every time:
+
+```sh
+SPANWIRE_APPLE_TEAM=<your Team ID> scripts/ios-device.sh
+```
+
+It builds the app, signs it, installs it on the connected iPhone and starts it, against Spanwire's hub (`scripts/ios-device.sh <hub URL>` for another one the iPhone can reach; `localhost` is the iPhone itself, not this Mac). The first build asks for your Mac's password to let `codesign` use the new certificate in your keychain: choose **Always Allow**. With a free Apple ID the iPhone first refuses to open an app from an unknown developer: Settings → General → VPN & Device Management → your Apple ID → **Trust**. More than one iPhone connected: `SPANWIRE_DEVICE=<name or identifier>`.
 
 ## Licence
 
