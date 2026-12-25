@@ -15,7 +15,8 @@
 //     parsed; state("live" | "connecting" | "lost") says how the connection goes, as the web UI's client/hub.ts reads
 //     an EventSource. A lost connection is tried again with the last event's id; a refusal (not signed in, not
 //     found) ends it for good.
-// - <html class="spanwire-native macos|windows|linux">, for the web UI's own look inside the app.
+// - <html class="spanwire-native macos|windows|linux">, for the web UI's own look inside the app, with "fullscreen" while
+//   the window is in full screen (macOS hides its window buttons there).
 (() => {
   if (window.spanwireNative) return;
   const { invoke } = window.__TAURI_INTERNALS__;
@@ -130,6 +131,7 @@
   listen("door:acp", (e) => window.dispatchEvent(new CustomEvent("spanwire:acp", { detail: e.payload })));
   listen("hub:signed-in", (e) => setSignedIn(e.payload));
   listen("hub:stream", (e) => streams.get(e.payload.id)?.got(e.payload));
+  listen("window:fullscreen", (e) => document.documentElement.classList.toggle("fullscreen", e.payload === true));
   invoke("door_stations").then(setStations, () => {});
   invoke("hub_signed_in").then(setSignedIn, () => {});
 })();

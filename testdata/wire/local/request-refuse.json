@@ -1,0 +1,8 @@
+{
+  "type": "request",
+  "id": "0c8d5f21-9e47-4a36-b2d0-3f6a1e7c9b45",
+  "action": "refuse",
+  "args": {
+    "id": "b7e40c19-2f8a-4d61-9c35-0a6e1d8f2b74"
+  }
+}
