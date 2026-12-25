@@ -33,6 +33,10 @@
   // Only a computer has stations of its own; on a phone the page sees the hub alone, as in a browser.
   const computer = platform !== "ios" && platform !== "android";
 
+  function setTextSize(share) {
+    document.documentElement.style.setProperty("--spanwire-text-size", `${Math.round(share * 100)}%`);
+  }
+
   let stations = {};
   let signedIn = false;
   const setSignedIn = (next) => {
@@ -146,9 +150,6 @@
     invoke("door_stations").then(setStations, () => {});
   }
   if (platform === "ios") {
-    function setTextSize(share) {
-      document.documentElement.style.setProperty("--spanwire-text-size", `${Math.round(share * 100)}%`);
-    }
     setTextSize(textSize);
     listen("phone:text-size", ({ payload }) => setTextSize(payload));
   }
