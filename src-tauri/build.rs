@@ -9,6 +9,8 @@ const COMMANDS: &[&str] = &[
     "hub_request",
     "hub_stream_open",
     "hub_stream_close",
+    "push_apple_on",
+    "push_apple_off",
 ];
 
 // The acceptance build's report too (src-tauri/tauri.acceptance.conf.json grants it); a release has no such command.

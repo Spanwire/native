@@ -7,7 +7,8 @@
 # SPANWIRE_APPLE_TEAM is the ten-character Team ID of your Apple Developer team, or of the free "Personal Team" Xcode makes for an Apple
 # ID (the README says where to find it). Signing is automatic: Xcode makes the certificate and the provisioning profile for the app's
 # identifier, app.spanwire.ios, and registers the phone with the team, which is why it needs your Apple ID signed in to Xcode once.
-# SPANWIRE_DEVICE picks a phone by name or identifier when more than one is connected.
+# SPANWIRE_DEVICE picks a phone by name or identifier when more than one is connected. SPANWIRE_APPLE_PUSH=1 builds it with notifications
+# through Apple (src-tauri/src/push.rs), which needs a paid team: a free Personal Team can't sign the aps-environment entitlement.
 #
 # It builds the Rust library itself, as scripts/ios-simulator.sh does, then the Xcode project in src-tauri/gen/apple for a device.
 set -euo pipefail
@@ -16,6 +17,12 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 out="$root/build/ios-device"
 target=aarch64-apple-ios
 team="${SPANWIRE_APPLE_TEAM:?set SPANWIRE_APPLE_TEAM to your Apple team ID (README: The app on your iPhone)}"
+features=tauri/custom-protocol
+entitlements=spanwire_iOS/spanwire_iOS.entitlements
+if [ -n "${SPANWIRE_APPLE_PUSH:-}" ]; then
+  features="$features,apple-push"
+  entitlements=spanwire_iOS/spanwire_iOS.push.entitlements
+fi
 
 # The phone's identifier: the one physical iPhone connected (simulators are listed too), or the one SPANWIRE_DEVICE names.
 device() {
@@ -47,7 +54,7 @@ PY
 # The Rust library, optimized, with the bundled pages (custom-protocol), where the Xcode project links it for a release build.
 rust() {
   rustup target add "$target" >/dev/null
-  (cd "$root/src-tauri" && IPHONEOS_DEPLOYMENT_TARGET=18.0 cargo build --lib --release --target "$target" --features tauri/custom-protocol)
+  (cd "$root/src-tauri" && IPHONEOS_DEPLOYMENT_TARGET=18.0 cargo build --lib --release --target "$target" --features "$features")
   mkdir -p "$root/src-tauri/gen/apple/Externals/arm64/release"
   cp "$root/src-tauri/target/$target/release/libspanwire_lib.a" "$root/src-tauri/gen/apple/Externals/arm64/release/libapp.a"
 }
@@ -65,6 +72,7 @@ build() {
     -allowProvisioningDeviceRegistration \
     DEVELOPMENT_TEAM="$team" \
     CODE_SIGN_STYLE=Automatic \
+    CODE_SIGN_ENTITLEMENTS="$entitlements" \
     CODE_SIGN_IDENTITY="Apple Development" \
     SPANWIRE_RUST_BUILT=1 \
     build

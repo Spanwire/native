@@ -33,6 +33,9 @@ jobs:
       - run: rustup target add aarch64-apple-ios-sim
       - run: cargo clippy --target aarch64-apple-ios-sim --lib -- -D warnings
         working-directory: src-tauri
+      # Notifications through Apple, off in the app until the hub has its half (push.rs).
+      - run: cargo clippy --target aarch64-apple-ios-sim --lib --features apple-push -- -D warnings
+        working-directory: src-tauri
 
   test:
     name: Tests

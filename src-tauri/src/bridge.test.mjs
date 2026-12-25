@@ -8,7 +8,7 @@ const bridge = readFileSync(new URL("./bridge.js", import.meta.url), "utf8");
 
 /** The bridge in a window of its own, told its platform as lib.rs tells it, with the commands it invoked and a way to
  * send it the app's events. */
-function app({ refuse = [], platform = "macos", textSize = 1 } = {}) {
+function app({ refuse = [], platform = "macos", textSize = 1, applePush = "off" } = {}) {
   const invoked = [];
   const listeners = {};
   const callbacks = [];
@@ -40,7 +40,13 @@ function app({ refuse = [], platform = "macos", textSize = 1 } = {}) {
       return cmd === "door_stations" ? {} : cmd === "hub_signed_in" ? true : undefined;
     },
   };
-  vm.runInNewContext(bridge.replaceAll("__SPANWIRE_PLATFORM__", platform).replaceAll("__SPANWIRE_TEXT_SIZE__", String(textSize)), context);
+  vm.runInNewContext(
+    bridge
+      .replaceAll("__SPANWIRE_PLATFORM__", platform)
+      .replaceAll("__SPANWIRE_TEXT_SIZE__", String(textSize))
+      .replaceAll("__SPANWIRE_APPLE_PUSH__", applePush),
+    context,
+  );
   const emit = (event, payload) => listeners[event]({ payload });
   const opened = () => invoked.filter((i) => i.cmd === "hub_stream_open").map((i) => i.args);
   const tick = () => new Promise((r) => setImmediate(r));
@@ -185,4 +191,16 @@ test("on a computer the page is told no text size", () => {
   const { style, listeners } = app({ platform: "macos" });
   assert.equal(style.size, 0);
   assert.equal(listeners["phone:text-size"], undefined);
+});
+
+test("notifications through Apple only in an iPhone build with them", async () => {
+  assert.equal("push" in app({ platform: "ios" }).native.hub, false);
+  assert.equal("push" in app({ platform: "macos", applePush: "on" }).native.hub, false);
+  const { native, invoked } = app({ platform: "ios", applePush: "on" });
+  await native.hub.push.apple.on("de");
+  await native.hub.push.apple.off();
+  assert.equal(
+    JSON.stringify(invoked.filter((i) => i.cmd.startsWith("push_"))),
+    JSON.stringify([{ cmd: "push_apple_on", args: { lang: "de" } }, { cmd: "push_apple_off" }]),
+  );
 });
