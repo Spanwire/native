@@ -6,8 +6,9 @@ import vm from "node:vm";
 
 const bridge = readFileSync(new URL("./bridge.js", import.meta.url), "utf8");
 
-/** The bridge in a window of its own, with the commands it invoked and a way to send it the app's events. */
-function app({ refuse = [] } = {}) {
+/** The bridge in a window of its own, told its platform as lib.rs tells it, with the commands it invoked and a way to
+ * send it the app's events. */
+function app({ refuse = [], platform = "macos" } = {}) {
   const invoked = [];
   const listeners = {};
   const callbacks = [];
@@ -38,11 +39,11 @@ function app({ refuse = [] } = {}) {
       return cmd === "door_stations" ? {} : cmd === "hub_signed_in" ? true : undefined;
     },
   };
-  vm.runInNewContext(bridge, context);
+  vm.runInNewContext(bridge.replaceAll("__SPANWIRE_PLATFORM__", platform), context);
   const emit = (event, payload) => listeners[event]({ payload });
   const opened = () => invoked.filter((i) => i.cmd === "hub_stream_open").map((i) => i.args);
   const tick = () => new Promise((r) => setImmediate(r));
-  return { native: window.spanwireNative, invoked, emit, opened, timers, tick, classes };
+  return { native: window.spanwireNative, invoked, emit, opened, timers, tick, classes, listeners };
 }
 
 /** Follows a stream as client/hub.ts does, with what it got and the states it went through. */
@@ -137,4 +138,37 @@ test("the page's <html> says it is in the app on its platform, and in full scree
   assert.ok(classes.has("fullscreen"));
   emit("window:fullscreen", false);
   assert.ok(!classes.has("fullscreen"));
+});
+
+test("on a computer the page gets this machine's stations and its platform", async () => {
+  const { native, invoked, emit, classes, listeners, tick } = app({ platform: "macos" });
+  await tick();
+  assert.equal(native.platform, "macos");
+  assert.ok(classes.has("spanwire-native") && classes.has("macos"));
+  assert.deepEqual(native.stations, {});
+  assert.equal(typeof native.request, "function");
+  assert.ok(invoked.some((i) => i.cmd === "door_stations"));
+  assert.ok("door:stations" in listeners && "door:acp" in listeners);
+  emit("door:stations", { one: {} });
+  assert.deepEqual(native.stations, { one: {} });
+});
+
+test("on the iPhone the page sees only the hub: no stations, no doors, no window", async () => {
+  const { native, invoked, classes, listeners, tick } = app({ platform: "ios" });
+  await tick();
+  assert.equal(native.platform, "ios");
+  assert.ok(classes.has("spanwire-native") && classes.has("ios") && !classes.has("macos"));
+  // No stations at all, as in a browser: the web UI's localStations() is null, so there is no "This Mac".
+  assert.equal("stations" in native, false);
+  assert.equal("request" in native, false);
+  assert.deepEqual(
+    invoked.map((i) => i.cmd),
+    ["hub_signed_in"],
+  );
+  assert.deepEqual(Object.keys(listeners).sort(), ["hub:signed-in", "hub:stream"]);
+  assert.equal(native.hub.signedIn, true);
+});
+
+test("the bridge is told its platform, once", () => {
+  assert.equal(bridge.split("__SPANWIRE_PLATFORM__").length, 2);
 });

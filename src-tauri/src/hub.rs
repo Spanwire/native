@@ -32,17 +32,24 @@ pub trait Vault: Send + Sync {
     fn delete(&self, key: &str);
 }
 
-/// The system's keychain (macOS Keychain, Windows Credential Manager), under the app's identifier.
+/// The system's keychain (macOS Keychain, Windows Credential Manager, the iPhone's keychain), under the app's
+/// identifier.
 #[cfg_attr(feature = "acceptance", allow(dead_code))]
 pub struct Keychain;
 
+#[cfg(not(target_os = "ios"))]
 #[cfg_attr(feature = "acceptance", allow(dead_code))]
 impl Keychain {
     fn entry(key: &str) -> Result<keyring::Entry, String> {
-        keyring::Entry::new("app.spanwire.native", key).map_err(|e| e.to_string())
+        keyring::Entry::new(SERVICE, key).map_err(|e| e.to_string())
     }
 }
 
+/// The keychain's service for the app's items: its identifier.
+#[cfg_attr(feature = "acceptance", allow(dead_code))]
+const SERVICE: &str = "app.spanwire.native";
+
+#[cfg(not(target_os = "ios"))]
 impl Vault for Keychain {
     fn get(&self, key: &str) -> Option<String> {
         Self::entry(key).ok()?.get_password().ok()
@@ -56,6 +63,60 @@ impl Vault for Keychain {
         if let Ok(e) = Self::entry(key) {
             let _ = e.delete_credential();
         }
+    }
+}
+
+/// On the iPhone the tokens stay on this device: readable after the first unlock (a notification's answer may need them
+/// while the phone is locked), never in a backup, never on another device, never in iCloud.
+#[cfg(target_os = "ios")]
+mod device {
+    use security_framework::access_control::{ProtectionMode, SecAccessControl};
+    use security_framework::passwords::{
+        delete_generic_password_options, generic_password, set_generic_password_options,
+        PasswordOptions,
+    };
+
+    /// The item, in the keychain that isn't synchronized.
+    fn item(key: &str) -> PasswordOptions {
+        let mut o = PasswordOptions::new_generic_password(super::SERVICE, key);
+        o.set_access_synchronized(Some(false));
+        o
+    }
+
+    pub fn get(key: &str) -> Option<String> {
+        String::from_utf8(generic_password(item(key)).ok()?).ok()
+    }
+
+    /// Made anew each time, so an item from before keeps no other accessibility.
+    pub fn set(key: &str, value: &str) -> Result<(), String> {
+        delete(key);
+        let mut o = item(key);
+        let access = SecAccessControl::create_with_protection(
+            Some(ProtectionMode::AccessibleAfterFirstUnlockThisDeviceOnly),
+            0,
+        )
+        .map_err(|e| e.to_string())?;
+        o.set_access_control(access);
+        set_generic_password_options(value.as_bytes(), o).map_err(|e| e.to_string())
+    }
+
+    pub fn delete(key: &str) {
+        let mut o = PasswordOptions::new_generic_password(super::SERVICE, key);
+        o.set_access_synchronized(None);
+        let _ = delete_generic_password_options(o);
+    }
+}
+
+#[cfg(target_os = "ios")]
+impl Vault for Keychain {
+    fn get(&self, key: &str) -> Option<String> {
+        device::get(key)
+    }
+    fn set(&self, key: &str, value: &str) -> Result<(), String> {
+        device::set(key, value)
+    }
+    fn delete(&self, key: &str) {
+        device::delete(key)
     }
 }
 
@@ -104,6 +165,7 @@ type Sheet = dyn Fn(&str, &str) -> Result<String, String> + Send + Sync;
 #[derive(Clone)]
 pub enum Return {
     /// On a computer: the system browser, back to a loopback port the app listens on.
+    #[cfg_attr(target_os = "ios", allow(dead_code))]
     Loopback(Arc<Browse>),
     /// On the iPhone: the system's sign-in sheet (ASWebAuthenticationSession), back to the app's own address, which the
     /// sheet hands to the app that opened it and to no other.
@@ -111,6 +173,7 @@ pub enum Return {
 }
 
 impl Return {
+    #[cfg_attr(target_os = "ios", allow(dead_code))]
     pub fn loopback(browse: impl Fn(&str) -> Result<(), String> + Send + Sync + 'static) -> Self {
         Return::Loopback(Arc::new(browse))
     }
@@ -953,7 +1016,7 @@ mod tests {
     }
 
     /// The iPhone's address of its own, as the app registers it.
-    const SHEET: &str = "app.spanwire.native:/callback";
+    const SHEET: &str = "app.spanwire.ios:/callback";
 
     /// A sign-in sheet that follows the hub's redirect and hands back where it went, as ASWebAuthenticationSession
     /// does once the address has the scheme it waits for; `answer` may change that address on the way.
@@ -995,7 +1058,7 @@ mod tests {
         hub.sign_in().unwrap();
         assert!(hub.signed_in());
         assert_eq!(*changes.lock().unwrap(), vec![true]);
-        assert_eq!(*asked.lock().unwrap(), vec!["app.spanwire.native"]);
+        assert_eq!(*asked.lock().unwrap(), vec!["app.spanwire.ios"]);
 
         let seen = seen.lock().unwrap();
         let reg = &seen.registered[0];
@@ -1040,15 +1103,18 @@ mod tests {
         assert_eq!(seen.authorize[0]["client_id"], "client-1");
     }
 
+    /// What a forged answer makes of the real state.
+    type Forge = fn(&str) -> String;
+
     #[test]
     fn a_sheet_answer_with_another_state_or_address_is_refused() {
-        let cases: [(fn(&str) -> String, &str); 3] = [
+        let cases: [(Forge, &str); 3] = [
             (
-                |_| "app.spanwire.native:/callback?code=code-1&state=forged".into(),
+                |_| "app.spanwire.ios:/callback?code=code-1&state=forged".into(),
                 "wrong state",
             ),
             (
-                |s| format!("app.spanwire.native:/elsewhere?code=code-1&state={s}"),
+                |s| format!("app.spanwire.ios:/elsewhere?code=code-1&state={s}"),
                 "another address",
             ),
             (

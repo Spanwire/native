@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# The app in the iPhone simulator, unsigned (Spanwire/spanwire#465).
+#
+#   scripts/ios-simulator.sh build              the app for the simulator: build/ios-simulator/Spanwire.app
+#   scripts/ios-simulator.sh run [hub URL]      and starts it in a simulator, against that hub (default: Spanwire's)
+#
+# It builds the Rust library itself and then the Xcode project in src-tauri/gen/apple, which skips Tauri's own Rust
+# step (SPANWIRE_RUST_BUILT). So it needs no running `tauri ios build`, which wants a simulator runtime of exactly the
+# SDK's version, and no signing: a simulator runs an unsigned app. SPANWIRE_SIMULATOR names the simulator (default:
+# "iPhone 17").
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+out="$root/build/ios-simulator"
+target=aarch64-apple-ios-sim
+
+build() {
+  # The deployment target of the Xcode project (tauri.conf.json: bundle.iOS.minimumSystemVersion), and the bundled pages
+  # rather than a development server, as `tauri build` gives them (custom-protocol).
+  (cd "$root/src-tauri" && IPHONEOS_DEPLOYMENT_TARGET=18.0 cargo build --lib --target "$target" --features tauri/custom-protocol)
+  mkdir -p "$root/src-tauri/gen/apple/Externals/arm64/debug"
+  cp "$root/src-tauri/target/$target/debug/libspanwire_lib.a" "$root/src-tauri/gen/apple/Externals/arm64/debug/libapp.a"
+  xcodebuild -quiet \
+    -project "$root/src-tauri/gen/apple/spanwire.xcodeproj" \
+    -scheme spanwire_iOS \
+    -sdk iphonesimulator \
+    -configuration debug \
+    -arch arm64 \
+    -derivedDataPath "$out/derived" \
+    CODE_SIGNING_ALLOWED=NO \
+    SPANWIRE_RUST_BUILT=1 \
+    build
+  rm -rf "$out/Spanwire.app"
+  cp -R "$out/derived/Build/Products/debug-iphonesimulator/Spanwire.app" "$out/Spanwire.app"
+  echo "$out/Spanwire.app"
+}
+
+run() {
+  local hub="${1:-}"
+  local name="${SPANWIRE_SIMULATOR:-iPhone 17}"
+  local device
+  device="$(xcrun simctl list devices available | grep -F "    $name (" | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')"
+  [ -n "$device" ] || { echo "no simulator named $name" >&2; exit 1; }
+  xcrun simctl boot "$device" 2>/dev/null || true
+  # Headless: `xcrun simctl io <device> screenshot <file>` shows it; Simulator.app, where Xcode has it, opens a window.
+  xcrun simctl install "$device" "$out/Spanwire.app"
+  xcrun simctl terminate "$device" app.spanwire.ios 2>/dev/null || true
+  if [ -n "$hub" ]; then
+    SIMCTL_CHILD_SPANWIRE_HUB_URL="$hub" xcrun simctl launch "$device" app.spanwire.ios
+  else
+    xcrun simctl launch "$device" app.spanwire.ios
+  fi
+}
+
+case "${1:-}" in
+  build) build ;;
+  run) build && run "${2:-}" ;;
+  *) sed -n '2,10p' "$0" >&2; exit 2 ;;
+esac

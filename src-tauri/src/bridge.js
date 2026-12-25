@@ -1,4 +1,6 @@
 // The bridge (ADR 0069 in Spanwire/spanwire): what the app adds to its page before the page's own scripts.
+// - window.spanwireNative.platform: "macos", "windows", "linux" or "ios", as the app tells it. On a phone there is no
+//   stations, request, "spanwire:local" or "spanwire:acp": it has no stations of its own, so the page sees only the hub.
 // - window.spanwireNative.stations: this machine's stations by their door's name, { hello, sessions, error }.
 // - "spanwire:local" on window, after every change of the stations (detail: the stations).
 // - "spanwire:acp" on window, for each batch a station relays (detail: { station, messages }).
@@ -6,7 +8,7 @@
 //   response frame ({ ok, result } or { error }).
 // - window.spanwireNative.hub: the hub, through the app, which holds the token (the page never does).
 //   - signedIn: whether the person is signed in; "spanwire:hub" on window after every change (detail: { signedIn }).
-//   - signIn(): sign-in in the system browser, resolving once the app has its tokens; signOut().
+//   - signIn(): sign-in in the system browser (on the iPhone its sign-in sheet), resolving once the app has its tokens; signOut().
 //   - request(method, path, body): a call to the hub's /api/v1, resolving with { status, body }, as fetch would. Signed
 //     out (no token, or the hub no longer takes it) it resolves with { status: 401, body: { error: "not signed in" } };
 //     it rejects only when the hub can't be reached.
@@ -15,15 +17,17 @@
 //     parsed; state("live" | "connecting" | "lost") says how the connection goes, as the web UI's client/hub.ts reads
 //     an EventSource. A lost connection is tried again with the last event's id; a refusal (not signed in, not
 //     found) ends it for good.
-// - <html class="spanwire-native macos|windows|linux">, for the web UI's own look inside the app, with "fullscreen" while
+// - <html class="spanwire-native macos|windows|linux|ios">, for the web UI's own look inside the app, with "fullscreen" while
 //   the window is in full screen (macOS hides its window buttons there).
 (() => {
   if (window.spanwireNative) return;
   const { invoke } = window.__TAURI_INTERNALS__;
   const listen = (event, handler) =>
     invoke("plugin:event|listen", { event, target: { kind: "Any" }, handler: window.__TAURI_INTERNALS__.transformCallback(handler) });
-  const ua = navigator.userAgent;
-  const platform = /Mac/.test(ua) ? "macos" : /Windows/.test(ua) ? "windows" : "linux";
+  // Told by the app (lib.rs), not read from the user agent, which says "Mac OS X" on an iPhone too.
+  const platform = "__SPANWIRE_PLATFORM__";
+  // Only a computer has stations of its own; on a phone the page sees the hub alone, as in a browser.
+  const computer = platform !== "ios" && platform !== "android";
 
   let stations = {};
   let signedIn = false;
@@ -112,14 +116,15 @@
       return () => source.close();
     },
   });
-  const native = {
-    hub,
-    platform,
-    get stations() {
-      return stations;
-    },
-    request: (station, action, args) => invoke("door_request", { station, action, args }),
-  };
+  const native = { hub, platform };
+  if (computer)
+    Object.defineProperties(native, {
+      stations: { get: () => stations, enumerable: true },
+      request: {
+        value: (station, action, args) => invoke("door_request", { station, action, args }),
+        enumerable: true,
+      },
+    });
   const setStations = (next) => {
     stations = next;
     window.dispatchEvent(new CustomEvent("spanwire:local", { detail: stations }));
@@ -127,11 +132,13 @@
   window.spanwireNative = Object.freeze(native);
 
   document.documentElement.classList.add("spanwire-native", platform);
-  listen("door:stations", (e) => setStations(e.payload));
-  listen("door:acp", (e) => window.dispatchEvent(new CustomEvent("spanwire:acp", { detail: e.payload })));
   listen("hub:signed-in", (e) => setSignedIn(e.payload));
   listen("hub:stream", (e) => streams.get(e.payload.id)?.got(e.payload));
-  listen("window:fullscreen", (e) => document.documentElement.classList.toggle("fullscreen", e.payload === true));
-  invoke("door_stations").then(setStations, () => {});
+  if (computer) {
+    listen("door:stations", (e) => setStations(e.payload));
+    listen("door:acp", (e) => window.dispatchEvent(new CustomEvent("spanwire:acp", { detail: e.payload })));
+    listen("window:fullscreen", (e) => document.documentElement.classList.toggle("fullscreen", e.payload === true));
+    invoke("door_stations").then(setStations, () => {});
+  }
   invoke("hub_signed_in").then(setSignedIn, () => {});
 })();
