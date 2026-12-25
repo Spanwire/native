@@ -70,6 +70,8 @@ ui_test() {
   local device
   device="$(simulator)"
   rust
+  # Signed out to begin with: the simulator's own keychain, where the app keeps its tokens, emptied.
+  xcrun simctl keychain "$device" reset
   rm -rf "$out/screenshots" "$out/ui-test.xcresult"
   mkdir -p "$out/screenshots"
   # TEST_RUNNER_ variables reach the tests without the prefix; the simulator shares this Mac's file system.

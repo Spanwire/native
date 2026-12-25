@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use url::Url;
 
@@ -196,20 +196,52 @@ enum Back {
     Address(String),
 }
 
+/// The client in `lazy`, built with `with` the first time. reqwest's native TLS checks certificates against the system's
+/// trust store (conventions: HTTPS clients).
+fn client(
+    lazy: &Lazy,
+    with: impl FnOnce(reqwest::blocking::ClientBuilder) -> reqwest::blocking::ClientBuilder,
+) -> Result<&reqwest::blocking::Client, String> {
+    lazy.get_or_init(|| {
+        with(reqwest::blocking::Client::builder().redirect(reqwest::redirect::Policy::none()))
+            .build()
+            .map_err(|e| e.to_string())
+    })
+    .as_ref()
+    .map_err(Clone::clone)
+}
+
 /// One hub, signed in or not.
 #[derive(Clone)]
 pub struct Hub {
     base: Url,
-    http: reqwest::blocking::Client,
+    http: Lazy,
     /// For the live streams: no time limit on the whole answer, but on each read, three of the hub's pings long.
-    streams: reqwest::blocking::Client,
+    streams: Lazy,
     vault: Arc<dyn Vault>,
     back: Return,
     /// Told whether the person is signed in, after every change.
     changed: Arc<dyn Fn(bool) + Send + Sync>,
 }
 
+/// An HTTP client, built on first use. A blocking client starts a thread and waits for it; built in `new`, that wait
+/// would be on the main thread while the app starts, which the iPhone's UI tests see as a hang (Spanwire/spanwire#465).
+type Lazy = Arc<OnceLock<Result<reqwest::blocking::Client, String>>>;
+
 impl Hub {
+    /// For calls: 30 seconds for the whole answer.
+    fn http(&self) -> Result<&reqwest::blocking::Client, String> {
+        client(&self.http, |b| b.timeout(Duration::from_secs(30)))
+    }
+
+    /// For live streams: 30 seconds to connect, 45 for each read.
+    fn streams(&self) -> Result<&reqwest::blocking::Client, String> {
+        client(&self.streams, |b| {
+            b.connect_timeout(Duration::from_secs(30))
+                .timeout(Duration::from_secs(45))
+        })
+    }
+
     pub fn new(
         base: &str,
         vault: Arc<dyn Vault>,
@@ -217,22 +249,10 @@ impl Hub {
         changed: impl Fn(bool) + Send + Sync + 'static,
     ) -> Result<Self, String> {
         let base = Url::parse(base.trim_end_matches('/')).map_err(|e| e.to_string())?;
-        // reqwest's native TLS checks certificates against the system's trust store (conventions: HTTPS clients).
-        let http = reqwest::blocking::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(30))
-            .build()
-            .map_err(|e| e.to_string())?;
-        let streams = reqwest::blocking::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(30))
-            .timeout(Duration::from_secs(45))
-            .build()
-            .map_err(|e| e.to_string())?;
         Ok(Hub {
             base,
-            http,
-            streams,
+            http: Lazy::default(),
+            streams: Lazy::default(),
             vault,
             back,
             changed: Arc::new(changed),
@@ -334,7 +354,7 @@ impl Hub {
             }
         };
         let res = self
-            .http
+            .http()?
             .post(self.url("/api/auth/oauth2/register"))
             .json(&json!({
                 "client_name": "Spanwire",
@@ -367,7 +387,7 @@ impl Hub {
         let mut form = form.to_vec();
         form.push(("resource", &resource));
         let res = self
-            .http
+            .http()?
             .post(self.url("/api/auth/oauth2/token"))
             .form(&form)
             .send()
@@ -431,7 +451,7 @@ impl Hub {
             .map_err(|_| format!("no such method: {method}"))?;
         let res = self.authorized(|token| {
             let mut req = self
-                .http
+                .http()?
                 .request(method.clone(), self.url(path))
                 .bearer_auth(token);
             if let Some(b) = &body {
@@ -472,7 +492,7 @@ impl Hub {
         }
         let res = self.authorized(|token| {
             let mut req = self
-                .streams
+                .streams()?
                 .get(self.url(path))
                 .bearer_auth(token)
                 .header("Accept", "text/event-stream");
