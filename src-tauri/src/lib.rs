@@ -9,6 +9,7 @@
 #[cfg(desktop)]
 mod door;
 mod hub;
+mod phone;
 #[cfg(target_os = "ios")]
 mod sheet;
 
@@ -37,9 +38,15 @@ const PLATFORM: &str = if cfg!(target_os = "macos") {
     "linux"
 };
 
-/// The bridge, told its platform.
+/// The bridge, told its platform and, on the iPhone, the person's text size (phone.rs).
 fn bridge() -> String {
-    include_str!("bridge.js").replace("__SPANWIRE_PLATFORM__", PLATFORM)
+    #[cfg(target_os = "ios")]
+    let text_size = phone::text_size();
+    #[cfg(not(target_os = "ios"))]
+    let text_size = 1.0;
+    include_str!("bridge.js")
+        .replace("__SPANWIRE_PLATFORM__", PLATFORM)
+        .replace("__SPANWIRE_TEXT_SIZE__", &text_size.to_string())
 }
 
 /// Every station with an open door, as the page's `spanwireNative.stations`.
@@ -254,8 +261,21 @@ fn driver() -> String {
         .unwrap_or_default()
 }
 
+/// The iPhone's entry point, which the Xcode project's `main.mm` calls: `tauri::mobile_entry_point`'s, without its
+/// redirect of stdout and stderr through a pipe into os_log. Where os_log is mirrored to stderr (in the simulator,
+/// under Xcode), the redirect's reader writes into the pipe it alone empties; once the pipe is full the app freezes,
+/// a white page (Spanwire/spanwire#465). The app logs nothing, so it has nothing to redirect.
+#[cfg(target_os = "ios")]
+#[no_mangle]
+#[inline(never)]
+pub extern "C" fn start_app() {
+    if std::panic::catch_unwind(run).is_err() {
+        std::process::abort();
+    }
+}
+
 /// The app: its window with the bundled page, the hub, and on a computer this machine's stations.
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
+#[cfg_attr(target_os = "android", tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -293,6 +313,8 @@ pub fn run() {
                     TRAFFIC_LIGHTS_Y,
                 ));
             let window = builder.build()?;
+            #[cfg(target_os = "ios")]
+            phone::watch(app.handle().clone());
             // macOS hides the window buttons in full screen: the page then takes back the room it leaves them.
             #[cfg(target_os = "macos")]
             {

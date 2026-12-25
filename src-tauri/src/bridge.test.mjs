@@ -8,7 +8,7 @@ const bridge = readFileSync(new URL("./bridge.js", import.meta.url), "utf8");
 
 /** The bridge in a window of its own, told its platform as lib.rs tells it, with the commands it invoked and a way to
  * send it the app's events. */
-function app({ refuse = [], platform = "macos" } = {}) {
+function app({ refuse = [], platform = "macos", textSize = 1 } = {}) {
   const invoked = [];
   const listeners = {};
   const callbacks = [];
@@ -18,11 +18,12 @@ function app({ refuse = [], platform = "macos" } = {}) {
     add: (...names) => names.forEach((n) => classes.add(n)),
     toggle: (name, on) => (on ? classes.add(name) : classes.delete(name)),
   };
+  const style = new Map();
   const window = new EventTarget();
   const context = {
     window,
     navigator: { userAgent: "Macintosh" },
-    document: { documentElement: { classList } },
+    document: { documentElement: { classList, style: { setProperty: (name, value) => style.set(name, value) } } },
     crypto,
     EventTarget,
     Event,
@@ -39,11 +40,11 @@ function app({ refuse = [], platform = "macos" } = {}) {
       return cmd === "door_stations" ? {} : cmd === "hub_signed_in" ? true : undefined;
     },
   };
-  vm.runInNewContext(bridge.replaceAll("__SPANWIRE_PLATFORM__", platform), context);
+  vm.runInNewContext(bridge.replaceAll("__SPANWIRE_PLATFORM__", platform).replaceAll("__SPANWIRE_TEXT_SIZE__", String(textSize)), context);
   const emit = (event, payload) => listeners[event]({ payload });
   const opened = () => invoked.filter((i) => i.cmd === "hub_stream_open").map((i) => i.args);
   const tick = () => new Promise((r) => setImmediate(r));
-  return { native: window.spanwireNative, invoked, emit, opened, timers, tick, classes, listeners };
+  return { native: window.spanwireNative, invoked, emit, opened, timers, tick, classes, listeners, style };
 }
 
 /** Follows a stream as client/hub.ts does, with what it got and the states it went through. */
@@ -165,10 +166,23 @@ test("on the iPhone the page sees only the hub: no stations, no doors, no window
     invoked.map((i) => i.cmd),
     ["hub_signed_in"],
   );
-  assert.deepEqual(Object.keys(listeners).sort(), ["hub:signed-in", "hub:stream"]);
+  assert.deepEqual(Object.keys(listeners).sort(), ["hub:signed-in", "hub:stream", "phone:text-size"]);
   assert.equal(native.hub.signedIn, true);
 });
 
 test("the bridge is told its platform, once", () => {
   assert.equal(bridge.split("__SPANWIRE_PLATFORM__").length, 2);
+});
+
+test("on the iPhone the page is told the person's text size, and each change of it", () => {
+  const { emit, style } = app({ platform: "ios", textSize: 23 / 17 });
+  assert.equal(style.get("--spanwire-text-size"), "135%");
+  emit("phone:text-size", 1);
+  assert.equal(style.get("--spanwire-text-size"), "100%");
+});
+
+test("on a computer the page is told no text size", () => {
+  const { style, listeners } = app({ platform: "macos" });
+  assert.equal(style.size, 0);
+  assert.equal(listeners["phone:text-size"], undefined);
 });

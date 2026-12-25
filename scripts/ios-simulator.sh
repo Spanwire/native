@@ -5,7 +5,8 @@
 #   scripts/ios-simulator.sh run [hub URL]      and starts it in a simulator, against that hub (default: Spanwire's)
 #   scripts/ios-simulator.sh ui-test <hub URL> <Mailpit URL>
 #                                               drives it there (src-tauri/gen/apple/UITests) against a development hub
-#                                               with its test data; screenshots in build/ios-simulator/screenshots
+#                                               with its test data; screenshots in build/ios-simulator/screenshots;
+#                                               SPANWIRE_STAY_SIGNED_IN=1 stops before signing out
 #
 # It builds the Rust library itself and then the Xcode project in src-tauri/gen/apple, which skips Tauri's own Rust
 # step (SPANWIRE_RUST_BUILT). So it needs no running `tauri ios build`, which wants a simulator runtime of exactly the
@@ -76,6 +77,7 @@ ui_test() {
   mkdir -p "$out/screenshots"
   # TEST_RUNNER_ variables reach the tests without the prefix; the simulator shares this Mac's file system.
   TEST_RUNNER_SPANWIRE_HUB_URL="$1" TEST_RUNNER_SPANWIRE_MAILPIT_URL="$2" TEST_RUNNER_SPANWIRE_SCREENSHOTS="$out/screenshots" \
+    TEST_RUNNER_SPANWIRE_STAY_SIGNED_IN="${SPANWIRE_STAY_SIGNED_IN:-}" \
     xcodebuild -quiet \
     -project "$root/src-tauri/gen/apple/spanwire.xcodeproj" \
     -scheme spanwire_iOS \

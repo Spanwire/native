@@ -19,6 +19,8 @@
 //     found) ends it for good.
 // - <html class="spanwire-native macos|windows|linux|ios">, for the web UI's own look inside the app, with "fullscreen" while
 //   the window is in full screen (macOS hides its window buttons there).
+// - On the iPhone, --spanwire-text-size on <html>: the text size the person chose in Settings as a share of the default
+//   ("135%"), kept current; it styles nothing itself, the web UI's CSS applies it.
 (() => {
   if (window.spanwireNative) return;
   const { invoke } = window.__TAURI_INTERNALS__;
@@ -26,6 +28,8 @@
     invoke("plugin:event|listen", { event, target: { kind: "Any" }, handler: window.__TAURI_INTERNALS__.transformCallback(handler) });
   // Told by the app (lib.rs), not read from the user agent, which says "Mac OS X" on an iPhone too.
   const platform = "__SPANWIRE_PLATFORM__";
+  // On the iPhone, the person's text size as a share of the default (phone.rs), told at start and on every change.
+  const textSize = Number("__SPANWIRE_TEXT_SIZE__");
   // Only a computer has stations of its own; on a phone the page sees the hub alone, as in a browser.
   const computer = platform !== "ios" && platform !== "android";
 
@@ -139,6 +143,11 @@
     listen("door:acp", (e) => window.dispatchEvent(new CustomEvent("spanwire:acp", { detail: e.payload })));
     listen("window:fullscreen", (e) => document.documentElement.classList.toggle("fullscreen", e.payload === true));
     invoke("door_stations").then(setStations, () => {});
+  }
+  if (platform === "ios") {
+    const setTextSize = (share) => document.documentElement.style.setProperty("--spanwire-text-size", `${Math.round(share * 100)}%`);
+    setTextSize(textSize);
+    listen("phone:text-size", (e) => setTextSize(e.payload));
   }
   invoke("hub_signed_in").then(setSignedIn, () => {});
 })();
