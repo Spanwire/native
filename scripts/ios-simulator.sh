@@ -22,6 +22,8 @@ rust() {
   # The deployment target of the Xcode project (tauri.conf.json: bundle.iOS.minimumSystemVersion), and the bundled pages
   # rather than a development server, as `tauri build` gives them (custom-protocol).
   (cd "$root/src-tauri" && IPHONEOS_DEPLOYMENT_TARGET=18.0 cargo build --lib --target "$target" --features tauri/custom-protocol)
+  # The Xcode project bundles the folder assets, empty and so not in git: a fresh clone has none.
+  mkdir -p "$root/src-tauri/gen/apple/assets"
   mkdir -p "$root/src-tauri/gen/apple/Externals/arm64/debug"
   cp "$root/src-tauri/target/$target/debug/libspanwire_lib.a" "$root/src-tauri/gen/apple/Externals/arm64/debug/libapp.a"
 }
