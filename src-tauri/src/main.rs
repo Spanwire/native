@@ -271,7 +271,7 @@ fn main() {
             let hub = hub::Hub::new(
                 &base,
                 vault,
-                move |url| browse(&opener, url),
+                hub::Return::loopback(move |url| browse(&opener, url)),
                 move |signed_in| {
                     let _ = events.emit("hub:signed-in", signed_in);
                 },

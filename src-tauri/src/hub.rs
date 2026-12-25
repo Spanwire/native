@@ -2,8 +2,9 @@
 //! client and calls `/api/v1` for the page, so the token never reaches the page's JavaScript.
 //!
 //! Sign-in (RFC 8252): the app registers itself once by dynamic client registration, then runs the authorization code
-//! flow with PKCE in the system browser, which comes back to a loopback port the app listens on. The client and its
-//! tokens are kept in the vault (the system's keychain), by hub.
+//! flow with PKCE. On a computer the system browser comes back to a loopback port the app listens on (§7.3); on the
+//! iPhone the system's sign-in sheet comes back to the app's own address, a private-use scheme (§7.1), and hands it to
+//! the app alone. The client and its tokens are kept in the vault (the system's keychain), by hub.
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use base64::Engine;
@@ -77,11 +78,14 @@ impl Vault for Memory {
     }
 }
 
-/// The client the app registered with a hub, and the loopback port it registered as its redirect.
+/// The client the app registered with a hub, and where it registered the sign-in to come back to: a loopback port, or
+/// the app's own address.
 #[derive(Serialize, Deserialize)]
 struct Client {
     id: String,
     port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    redirect: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -93,6 +97,42 @@ struct Tokens {
 /// Opens a URL in the system browser.
 type Browse = dyn Fn(&str) -> Result<(), String> + Send + Sync;
 
+/// Shows the sign-in sheet at a URL until it comes to an address with the scheme given; returns that address.
+type Sheet = dyn Fn(&str, &str) -> Result<String, String> + Send + Sync;
+
+/// How sign-in comes back to the app.
+#[derive(Clone)]
+pub enum Return {
+    /// On a computer: the system browser, back to a loopback port the app listens on.
+    Loopback(Arc<Browse>),
+    /// On the iPhone: the system's sign-in sheet (ASWebAuthenticationSession), back to the app's own address, which the
+    /// sheet hands to the app that opened it and to no other.
+    Sheet { redirect: String, show: Arc<Sheet> },
+}
+
+impl Return {
+    pub fn loopback(browse: impl Fn(&str) -> Result<(), String> + Send + Sync + 'static) -> Self {
+        Return::Loopback(Arc::new(browse))
+    }
+
+    #[cfg_attr(not(any(test, target_os = "ios")), allow(dead_code))]
+    pub fn sheet(
+        redirect: &str,
+        show: impl Fn(&str, &str) -> Result<String, String> + Send + Sync + 'static,
+    ) -> Self {
+        Return::Sheet {
+            redirect: redirect.into(),
+            show: Arc::new(show),
+        }
+    }
+}
+
+/// A listener on the loopback port, or the app's own address.
+enum Back {
+    Port(TcpListener),
+    Address(String),
+}
+
 /// One hub, signed in or not.
 #[derive(Clone)]
 pub struct Hub {
@@ -101,7 +141,7 @@ pub struct Hub {
     /// For the live streams: no time limit on the whole answer, but on each read, three of the hub's pings long.
     streams: reqwest::blocking::Client,
     vault: Arc<dyn Vault>,
-    browse: Arc<Browse>,
+    back: Return,
     /// Told whether the person is signed in, after every change.
     changed: Arc<dyn Fn(bool) + Send + Sync>,
 }
@@ -110,7 +150,7 @@ impl Hub {
     pub fn new(
         base: &str,
         vault: Arc<dyn Vault>,
-        browse: impl Fn(&str) -> Result<(), String> + Send + Sync + 'static,
+        back: Return,
         changed: impl Fn(bool) + Send + Sync + 'static,
     ) -> Result<Self, String> {
         let base = Url::parse(base.trim_end_matches('/')).map_err(|e| e.to_string())?;
@@ -131,7 +171,7 @@ impl Hub {
             http,
             streams,
             vault,
-            browse: Arc::new(browse),
+            back,
             changed: Arc::new(changed),
         })
     }
@@ -162,10 +202,14 @@ impl Hub {
         self.load::<Tokens>("tokens").is_some()
     }
 
-    /// Signs the person in through the system browser; returns once the hub has given the app its tokens.
+    /// Signs the person in through the system browser or the sign-in sheet; returns once the hub has given the app its
+    /// tokens.
     pub fn sign_in(&self) -> Result<(), String> {
-        let (client, listener) = self.client()?;
-        let redirect = redirect_uri(client.port);
+        let (client, back) = self.client()?;
+        let redirect = match &back {
+            Back::Port(_) => redirect_uri(client.port),
+            Back::Address(a) => a.clone(),
+        };
         let verifier = random();
         let state = random();
         let mut authorize = Url::parse(&self.url("/api/auth/oauth2/authorize")).unwrap();
@@ -179,8 +223,18 @@ impl Hub {
             .append_pair("code_challenge_method", "S256")
             .append_pair("state", &state)
             .append_pair("resource", &self.resource());
-        (self.browse)(authorize.as_str())?;
-        let code = callback(&listener, &state, Instant::now() + SIGN_IN_WITHIN)?;
+        let code = match (&back, &self.back) {
+            (Back::Port(listener), Return::Loopback(browse)) => {
+                browse(authorize.as_str())?;
+                callback(listener, &state, Instant::now() + SIGN_IN_WITHIN)?
+            }
+            (Back::Address(_), Return::Sheet { show, .. }) => {
+                let scheme = redirect.split(':').next().unwrap_or_default();
+                let came = show(authorize.as_str(), scheme)?;
+                code_at(&came, &redirect, &state)?
+            }
+            _ => unreachable!("the client is made for the way back"),
+        };
         let tokens = self.token(&[
             ("grant_type", "authorization_code"),
             ("code", &code),
@@ -193,23 +247,36 @@ impl Hub {
         Ok(())
     }
 
-    /// The registered client and a listener on its redirect port. A client whose port is taken is replaced by a new
-    /// one on a free port: a loopback redirect is registered with its port.
-    fn client(&self) -> Result<(Client, TcpListener), String> {
-        if let Some(c) = self.load::<Client>("client") {
-            if let Ok(l) = TcpListener::bind(("127.0.0.1", c.port)) {
-                return Ok((c, l));
+    /// The registered client and the way back to it: a listener on its redirect port, or the app's own address. A
+    /// client whose port is taken is replaced by a new one on a free port (a loopback redirect is registered with its
+    /// port), and one registered for another address by one for the app's.
+    fn client(&self) -> Result<(Client, Back), String> {
+        let saved = self.load::<Client>("client");
+        let (back, port, redirect) = match &self.back {
+            Return::Loopback(_) => {
+                if let Some(c) = saved.filter(|c| c.redirect.is_none()) {
+                    if let Ok(l) = TcpListener::bind(("127.0.0.1", c.port)) {
+                        return Ok((c, Back::Port(l)));
+                    }
+                }
+                let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| e.to_string())?;
+                let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+                (Back::Port(listener), port, redirect_uri(port))
             }
-        }
-        let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| e.to_string())?;
-        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+            Return::Sheet { redirect, .. } => {
+                if let Some(c) = saved.filter(|c| c.redirect.as_ref() == Some(redirect)) {
+                    return Ok((c, Back::Address(redirect.clone())));
+                }
+                (Back::Address(redirect.clone()), 0, redirect.clone())
+            }
+        };
         let res = self
             .http
             .post(self.url("/api/auth/oauth2/register"))
             .json(&json!({
                 "client_name": "Spanwire",
                 "application_type": "native",
-                "redirect_uris": [redirect_uri(port)],
+                "redirect_uris": [redirect],
                 "token_endpoint_auth_method": "none",
                 "grant_types": ["authorization_code", "refresh_token"],
                 "response_types": ["code"],
@@ -225,9 +292,10 @@ impl Hub {
         let client = Client {
             id: id.to_string(),
             port,
+            redirect: matches!(back, Back::Address(_)).then_some(redirect),
         };
         self.save("client", &client)?;
-        Ok((client, listener))
+        Ok((client, back))
     }
 
     /// Asks the token endpoint, with the resource, and returns the tokens it gives.
@@ -511,6 +579,32 @@ impl Events {
     }
 }
 
+/// The code in the address the sign-in came back to, after checking its state.
+fn code_of(url: &Url, state: &str) -> Result<String, String> {
+    let q: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+    if q.get("state").map(String::as_str) != Some(state) {
+        Err("the sign-in came back with the wrong state".to_string())
+    } else if let Some(e) = q.get("error") {
+        Err(format!("the hub refused the sign-in: {e}"))
+    } else {
+        q.get("code")
+            .cloned()
+            .ok_or_else(|| "the sign-in came back without a code".to_string())
+    }
+}
+
+/// The code the sheet came back with, after checking it came back to the app's own address and with its state.
+fn code_at(came: &str, redirect: &str, state: &str) -> Result<String, String> {
+    let url =
+        Url::parse(came).map_err(|_| "the sign-in came back to another address".to_string())?;
+    let mut at = url.clone();
+    at.set_query(None);
+    if at.as_str() != redirect {
+        return Err("the sign-in came back to another address".into());
+    }
+    code_of(&url, state)
+}
+
 fn redirect_uri(port: u16) -> String {
     format!("http://127.0.0.1:{port}/callback")
 }
@@ -552,16 +646,7 @@ fn callback(listener: &TcpListener, state: &str, until: Instant) -> Result<Strin
             );
             continue;
         }
-        let q: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
-        let result = if q.get("state").map(String::as_str) != Some(state) {
-            Err("the sign-in came back with the wrong state".to_string())
-        } else if let Some(e) = q.get("error") {
-            Err(format!("the hub refused the sign-in: {e}"))
-        } else {
-            q.get("code")
-                .cloned()
-                .ok_or_else(|| "the sign-in came back without a code".to_string())
-        };
+        let result = code_of(&url, state);
         let page = if result.is_ok() {
             "Signed in to Spanwire. You can close this tab."
         } else {
@@ -860,11 +945,140 @@ mod tests {
         let vault = Arc::new(Memory::default());
         let changes = Arc::new(Mutex::new(vec![]));
         let c = changes.clone();
-        let hub = Hub::new(base, vault.clone(), browser, move |s| {
+        let hub = Hub::new(base, vault.clone(), Return::loopback(browser), move |s| {
             c.lock().unwrap().push(s)
         })
         .unwrap();
         (hub, vault, changes)
+    }
+
+    /// The iPhone's address of its own, as the app registers it.
+    const SHEET: &str = "app.spanwire.native:/callback";
+
+    /// A sign-in sheet that follows the hub's redirect and hands back where it went, as ASWebAuthenticationSession
+    /// does once the address has the scheme it waits for; `answer` may change that address on the way.
+    fn sheet(
+        base: &str,
+        asked: Arc<Mutex<Vec<String>>>,
+        answer: impl Fn(String) -> Result<String, String> + Send + Sync + 'static,
+    ) -> (Hub, Arc<Mutex<Vec<bool>>>) {
+        let changes = Arc::new(Mutex::new(vec![]));
+        let c = changes.clone();
+        let follow = move |url: &str, scheme: &str| {
+            asked.lock().unwrap().push(scheme.to_string());
+            let res = reqwest::blocking::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap()
+                .get(url)
+                .send()
+                .map_err(|e| e.to_string())?;
+            let to = res.headers()["location"].to_str().unwrap().to_string();
+            assert!(to.starts_with(&format!("{scheme}:")), "{to}");
+            answer(to)
+        };
+        let hub = Hub::new(
+            base,
+            Arc::new(Memory::default()),
+            Return::sheet(SHEET, follow),
+            move |s| c.lock().unwrap().push(s),
+        )
+        .unwrap();
+        (hub, changes)
+    }
+
+    #[test]
+    fn on_the_iphone_the_sheet_comes_back_to_the_apps_own_address() {
+        let (base, seen) = fake_hub();
+        let asked = Arc::new(Mutex::new(vec![]));
+        let (hub, changes) = sheet(&base, asked.clone(), Ok);
+        hub.sign_in().unwrap();
+        assert!(hub.signed_in());
+        assert_eq!(*changes.lock().unwrap(), vec![true]);
+        assert_eq!(*asked.lock().unwrap(), vec!["app.spanwire.native"]);
+
+        let seen = seen.lock().unwrap();
+        let reg = &seen.registered[0];
+        assert_eq!(reg["application_type"], "native");
+        assert_eq!(reg["redirect_uris"], json!([SHEET]));
+        let auth = &seen.authorize[0];
+        assert_eq!(auth["redirect_uri"], SHEET);
+        assert_eq!(auth["code_challenge_method"], "S256");
+        let token = &seen.token[0];
+        assert_eq!(token["redirect_uri"], SHEET);
+        assert_eq!(token["code"], "code-1");
+        let challenge = B64.encode(Sha256::digest(token["code_verifier"].as_bytes()));
+        assert_eq!(auth["code_challenge"], challenge);
+    }
+
+    #[test]
+    fn the_sheet_keeps_its_registered_client() {
+        let (base, seen) = fake_hub();
+        let (hub, _) = sheet(&base, Default::default(), Ok);
+        hub.sign_in().unwrap();
+        hub.sign_out();
+        hub.sign_in().unwrap();
+        assert_eq!(seen.lock().unwrap().registered.len(), 1);
+    }
+
+    #[test]
+    fn a_client_registered_for_another_address_is_registered_again() {
+        let (base, seen) = fake_hub();
+        let (hub, _) = sheet(&base, Default::default(), Ok);
+        hub.save(
+            "client",
+            &Client {
+                id: "old".into(),
+                port: 4242,
+                redirect: None,
+            },
+        )
+        .unwrap();
+        hub.sign_in().unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.registered.len(), 1);
+        assert_eq!(seen.authorize[0]["client_id"], "client-1");
+    }
+
+    #[test]
+    fn a_sheet_answer_with_another_state_or_address_is_refused() {
+        let cases: [(fn(&str) -> String, &str); 3] = [
+            (
+                |_| "app.spanwire.native:/callback?code=code-1&state=forged".into(),
+                "wrong state",
+            ),
+            (
+                |s| format!("app.spanwire.native:/elsewhere?code=code-1&state={s}"),
+                "another address",
+            ),
+            (
+                |s| format!("other.app:/callback?code=code-1&state={s}"),
+                "another address",
+            ),
+        ];
+        for (forge, why) in cases {
+            let (base, seen) = fake_hub();
+            let (hub, changes) = sheet(&base, Default::default(), move |to| {
+                let url = Url::parse(&to).unwrap();
+                let state = url.query_pairs().find(|(k, _)| k == "state").unwrap().1;
+                Ok(forge(&state))
+            });
+            let err = hub.sign_in().unwrap_err();
+            assert!(err.contains(why), "{why}: {err}");
+            assert!(!hub.signed_in());
+            assert!(changes.lock().unwrap().is_empty());
+            assert!(seen.lock().unwrap().token.is_empty(), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_sheet_the_person_closes_signs_nobody_in() {
+        let (base, seen) = fake_hub();
+        let (hub, changes) = sheet(&base, Default::default(), |_| Err("cancelled".into()));
+        assert_eq!(hub.sign_in().unwrap_err(), "cancelled");
+        assert!(!hub.signed_in());
+        assert!(changes.lock().unwrap().is_empty());
+        assert!(seen.lock().unwrap().token.is_empty());
     }
 
     #[test]
