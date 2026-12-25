@@ -337,10 +337,12 @@ impl Hub {
         let saved = self.load::<Client>("client");
         let (back, port, redirect) = match &self.back {
             Return::Loopback(_) => {
-                if let Some(c) = saved.filter(|c| c.redirect.is_none()) {
-                    if let Ok(l) = TcpListener::bind(("127.0.0.1", c.port)) {
-                        return Ok((c, Back::Port(l)));
-                    }
+                let reused = saved.filter(|c| c.redirect.is_none()).and_then(|c| {
+                    let listener = TcpListener::bind(("127.0.0.1", c.port)).ok()?;
+                    Some((c, listener))
+                });
+                if let Some((c, listener)) = reused {
+                    return Ok((c, Back::Port(listener)));
                 }
                 let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| e.to_string())?;
                 let port = listener.local_addr().map_err(|e| e.to_string())?.port();

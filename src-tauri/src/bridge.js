@@ -121,7 +121,7 @@
     },
   });
   const native = { hub, platform };
-  if (computer)
+  if (computer) {
     Object.defineProperties(native, {
       stations: { get: () => stations, enumerable: true },
       request: {
@@ -129,6 +129,7 @@
         enumerable: true,
       },
     });
+  }
   const setStations = (next) => {
     stations = next;
     window.dispatchEvent(new CustomEvent("spanwire:local", { detail: stations }));
@@ -145,9 +146,11 @@
     invoke("door_stations").then(setStations, () => {});
   }
   if (platform === "ios") {
-    const setTextSize = (share) => document.documentElement.style.setProperty("--spanwire-text-size", `${Math.round(share * 100)}%`);
+    function setTextSize(share) {
+      document.documentElement.style.setProperty("--spanwire-text-size", `${Math.round(share * 100)}%`);
+    }
     setTextSize(textSize);
-    listen("phone:text-size", (e) => setTextSize(e.payload));
+    listen("phone:text-size", ({ payload }) => setTextSize(payload));
   }
   invoke("hub_signed_in").then(setSignedIn, () => {});
 })();

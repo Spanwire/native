@@ -261,6 +261,42 @@ fn driver() -> String {
         .unwrap_or_default()
 }
 
+/// The app's window with the bundled page and the bridge: on a computer with the platform's frame, the web view
+/// showing only the app's own pages and handing any other address to the system browser.
+fn window(app: &mut tauri::App) -> tauri::Result<tauri::WebviewWindow> {
+    let handle = app.handle().clone();
+    let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+        .initialization_script(bridge())
+        .on_navigation(move |url| {
+            if bundled(url) {
+                return true;
+            }
+            // Anything else is the system browser's: the hub's pages, links in a chat.
+            if matches!(url.scheme(), "http" | "https" | "mailto") {
+                let _ = browse(&handle, url.as_str());
+            }
+            false
+        });
+    #[cfg(desktop)]
+    let builder = builder
+        .title("Spanwire")
+        .inner_size(1280.0, 820.0)
+        .min_inner_size(1000.0, 640.0);
+    #[cfg(feature = "acceptance")]
+    let builder = builder.initialization_script(driver());
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true)
+        // The window buttons centered in the web UI's top row in the app, 52 px tall (Spanwire/web's
+        // `html.spanwire-native.macos`), as macOS apps with their own toolbar place them.
+        .traffic_light_position(tauri::LogicalPosition::new(
+            TRAFFIC_LIGHTS_X,
+            TRAFFIC_LIGHTS_Y,
+        ));
+    builder.build()
+}
+
 /// The iPhone's entry point, which the Xcode project's `main.mm` calls: `tauri::mobile_entry_point`'s, without its
 /// redirect of stdout and stderr through a pipe into os_log. Where os_log is mirrored to stderr (in the simulator,
 /// under Xcode), the redirect's reader writes into the pipe it alone empties; once the pipe is full the app freezes,
@@ -281,38 +317,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(handlers())
         .setup(|app| {
-            let handle = app.handle().clone();
-            let builder =
-                WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                    .initialization_script(bridge())
-                    .on_navigation(move |url| {
-                        if bundled(url) {
-                            return true;
-                        }
-                        // Anything else is the system browser's: the hub's pages, links in a chat.
-                        if matches!(url.scheme(), "http" | "https" | "mailto") {
-                            let _ = browse(&handle, url.as_str());
-                        }
-                        false
-                    });
-            #[cfg(desktop)]
-            let builder = builder
-                .title("Spanwire")
-                .inner_size(1280.0, 820.0)
-                .min_inner_size(1000.0, 640.0);
-            #[cfg(feature = "acceptance")]
-            let builder = builder.initialization_script(driver());
-            #[cfg(target_os = "macos")]
-            let builder = builder
-                .title_bar_style(tauri::TitleBarStyle::Overlay)
-                .hidden_title(true)
-                // The window buttons centered in the web UI's top row in the app, 52 px tall (Spanwire/web's
-                // `html.spanwire-native.macos`), as macOS apps with their own toolbar place them.
-                .traffic_light_position(tauri::LogicalPosition::new(
-                    TRAFFIC_LIGHTS_X,
-                    TRAFFIC_LIGHTS_Y,
-                ));
-            let window = builder.build()?;
+            let window = window(app)?;
             #[cfg(target_os = "ios")]
             phone::watch(app.handle().clone());
             // macOS hides the window buttons in full screen: the page then takes back the room it leaves them.
