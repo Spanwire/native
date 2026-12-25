@@ -10,6 +10,7 @@
 		0AA772D356F5AC4C9322EFA5 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 1AE11BC84442FDEA70565E79 /* Assets.xcassets */; };
 		0D373D27F05F71C13B97C88A /* WebKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 5B984749262EC3CC0A430E86 /* WebKit.framework */; };
 		33F11CCDD9A7C6435A33D853 /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 5C2CFDC62574F46A0309C78A /* LaunchScreen.storyboard */; };
+		4E9AEBFA73F7B9A1BB6BEF09 /* AppTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 472AA8F3C7DEDF7DCB56DA07 /* AppTests.swift */; };
 		5118889ACD95FB21A9586C3E /* MetalKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 6132252D1CC01422D9D29B3E /* MetalKit.framework */; };
 		66793A323199ADE38E38DE1B /* CoreGraphics.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 8C5F4A9ACE7134929C54BF49 /* CoreGraphics.framework */; };
 		79EF887E45706090B73AF228 /* Metal.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 35E0AA05B32723D345C72861 /* Metal.framework */; };
@@ -21,6 +22,16 @@
 		DF6FB3D8AADEB6D8D9823318 /* assets in Resources */ = {isa = PBXBuildFile; fileRef = 2FDDD0BF4C55E86FC1831E62 /* assets */; };
 /* End PBXBuildFile section */
 
+/* Begin PBXContainerItemProxy section */
+		21126059155C2DE4E156D3C5 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = F0092D3AE04702AF72DC9888 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 9555554BFFB4F0F3482500CE;
+			remoteInfo = spanwire_iOS;
+		};
+/* End PBXContainerItemProxy section */
+
 /* Begin PBXFileReference section */
 		0BA069C4403112CE4E78F941 /* sheet.rs */ = {isa = PBXFileReference; path = sheet.rs; sourceTree = "<group>"; };
 		1AE11BC84442FDEA70565E79 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -28,10 +39,12 @@
 		35E0AA05B32723D345C72861 /* Metal.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Metal.framework; path = System/Library/Frameworks/Metal.framework; sourceTree = SDKROOT; };
 		38FB5F0AC6A4A2F1D318252C /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		432D3B6AD7AB48DBCC6F410E /* main.rs */ = {isa = PBXFileReference; path = main.rs; sourceTree = "<group>"; };
+		472AA8F3C7DEDF7DCB56DA07 /* AppTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppTests.swift; sourceTree = "<group>"; };
 		4F9A4D72827FA0F70530BD1F /* bindings.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = bindings.h; sourceTree = "<group>"; };
 		5B984749262EC3CC0A430E86 /* WebKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WebKit.framework; path = System/Library/Frameworks/WebKit.framework; sourceTree = SDKROOT; };
 		5C2CFDC62574F46A0309C78A /* LaunchScreen.storyboard */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; path = LaunchScreen.storyboard; sourceTree = "<group>"; };
 		6132252D1CC01422D9D29B3E /* MetalKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = MetalKit.framework; path = System/Library/Frameworks/MetalKit.framework; sourceTree = SDKROOT; };
+		6AC3126FB584DEFD02BE2DCA /* spanwire_iOSUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = spanwire_iOSUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		6F25DF12A2DC3BB257230AE1 /* spanwire_iOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = spanwire_iOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		72E2AE34A670E5DDC87B9037 /* door.rs */ = {isa = PBXFileReference; path = door.rs; sourceTree = "<group>"; };
 		802C899B59A9082B46CF73E8 /* bridge.test.mjs */ = {isa = PBXFileReference; path = bridge.test.mjs; sourceTree = "<group>"; };
@@ -71,6 +84,7 @@
 			isa = PBXGroup;
 			children = (
 				6F25DF12A2DC3BB257230AE1 /* spanwire_iOS.app */,
+				6AC3126FB584DEFD02BE2DCA /* spanwire_iOSUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -80,6 +94,14 @@
 			children = (
 			);
 			path = Externals;
+			sourceTree = "<group>";
+		};
+		78319B056217D1917788F37A /* UITests */ = {
+			isa = PBXGroup;
+			children = (
+				472AA8F3C7DEDF7DCB56DA07 /* AppTests.swift */,
+			);
+			path = UITests;
 			sourceTree = "<group>";
 		};
 		9800040B7155C1018B1BC213 /* bindings */ = {
@@ -100,6 +122,7 @@
 				FA410D571320ED2B0F9C2C28 /* Sources */,
 				FF7947137B5F157A8F061A8E /* spanwire_iOS */,
 				FA2A668C153CE4D9DA2C2CC8 /* src */,
+				78319B056217D1917788F37A /* UITests */,
 				DCDB4F929F09FF88BD66BE47 /* Frameworks */,
 				0D81547B7AB0206FFBD4CA1F /* Products */,
 			);
@@ -162,6 +185,20 @@
 			path = spanwire_iOS;
 			sourceTree = "<group>";
 		};
+		"TEMP_80DFD44D-50E3-4B81-963B-108EE477E603" /* x86_64 */ = {
+			isa = PBXGroup;
+			children = (
+			);
+			path = x86_64;
+			sourceTree = "<group>";
+		};
+		"TEMP_9077D1C5-BEB3-4AD0-854D-F8C623F06117" /* arm64 */ = {
+			isa = PBXGroup;
+			children = (
+			);
+			path = arm64;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -185,6 +222,24 @@
 			productReference = 6F25DF12A2DC3BB257230AE1 /* spanwire_iOS.app */;
 			productType = "com.apple.product-type.application";
 		};
+		B4904A3A10CA2D48E32C0505 /* spanwire_iOSUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 1B9D96965707D5A7A5DE02B4 /* Build configuration list for PBXNativeTarget "spanwire_iOSUITests" */;
+			buildPhases = (
+				A4402EA267FD9F05CA3F14D4 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				55483776D2145FD414C158F6 /* PBXTargetDependency */,
+			);
+			name = spanwire_iOSUITests;
+			packageProductDependencies = (
+			);
+			productName = spanwire_iOSUITests;
+			productReference = 6AC3126FB584DEFD02BE2DCA /* spanwire_iOSUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -194,6 +249,9 @@
 				BuildIndependentTargetsInParallel = YES;
 				LastUpgradeCheck = 1600;
 				TargetAttributes = {
+					B4904A3A10CA2D48E32C0505 = {
+						TestTargetID = 9555554BFFB4F0F3482500CE;
+					};
 				};
 			};
 			buildConfigurationList = 30AE7935BC88E44D6C1FADC2 /* Build configuration list for PBXProject "spanwire" */;
@@ -211,6 +269,7 @@
 			projectRoot = "";
 			targets = (
 				9555554BFFB4F0F3482500CE /* spanwire_iOS */,
+				B4904A3A10CA2D48E32C0505 /* spanwire_iOSUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -261,9 +320,43 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A4402EA267FD9F05CA3F14D4 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				4E9AEBFA73F7B9A1BB6BEF09 /* AppTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
+/* Begin PBXTargetDependency section */
+		55483776D2145FD414C158F6 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 9555554BFFB4F0F3482500CE /* spanwire_iOS */;
+			targetProxy = 21126059155C2DE4E156D3C5 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
 /* Begin XCBuildConfiguration section */
+		4666D661BD01B57AF68D813D /* release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = app.spanwire.ios.uitests;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = spanwire_iOS;
+			};
+			name = release;
+		};
 		683E0469E7392119D580BEFA /* release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -288,7 +381,7 @@
 				"LIBRARY_SEARCH_PATHS[arch=arm64]" = "$(inherited) $(PROJECT_DIR)/Externals/arm64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
 				"LIBRARY_SEARCH_PATHS[arch=x86_64]" = "$(inherited) $(PROJECT_DIR)/Externals/x86_64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
 				PRODUCT_BUNDLE_IDENTIFIER = app.spanwire.ios;
-				PRODUCT_NAME = "Spanwire";
+				PRODUCT_NAME = Spanwire;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				VALID_ARCHS = arm64;
@@ -382,10 +475,28 @@
 				"LIBRARY_SEARCH_PATHS[arch=arm64]" = "$(inherited) $(PROJECT_DIR)/Externals/arm64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
 				"LIBRARY_SEARCH_PATHS[arch=x86_64]" = "$(inherited) $(PROJECT_DIR)/Externals/x86_64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
 				PRODUCT_BUNDLE_IDENTIFIER = app.spanwire.ios;
-				PRODUCT_NAME = "Spanwire";
+				PRODUCT_NAME = Spanwire;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				VALID_ARCHS = arm64;
+			};
+			name = debug;
+		};
+		C541E95A0BB6D3C7D4482EBD /* debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = app.spanwire.ios.uitests;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = spanwire_iOS;
 			};
 			name = debug;
 		};
@@ -448,6 +559,15 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		1B9D96965707D5A7A5DE02B4 /* Build configuration list for PBXNativeTarget "spanwire_iOSUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C541E95A0BB6D3C7D4482EBD /* debug */,
+				4666D661BD01B57AF68D813D /* release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = debug;
+		};
 		2570429632716A3E258886E6 /* Build configuration list for PBXNativeTarget "spanwire_iOS" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (

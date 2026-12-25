@@ -61,6 +61,7 @@ targets:
     entitlements:
       path: spanwire_iOS/spanwire_iOS.entitlements
     scheme:
+      testTargets: [spanwire_iOSUITests]
       environmentVariables:
         RUST_BACKTRACE: full
         RUST_LOG: info
@@ -94,3 +95,17 @@ targets:
         outputFiles:
           - $(SRCROOT)/Externals/x86_64/${CONFIGURATION}/libapp.a
           - $(SRCROOT)/Externals/arm64/${CONFIGURATION}/libapp.a
+  # The app driven in the simulator against a development hub (scripts/ios-simulator.sh ui-test, Spanwire/spanwire#465).
+  spanwire_iOSUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: UITests
+    dependencies:
+      - target: spanwire_iOS
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: true
+        PRODUCT_BUNDLE_IDENTIFIER: app.spanwire.ios.uitests
+        TEST_TARGET_NAME: spanwire_iOS
+        SWIFT_VERSION: "6.0"

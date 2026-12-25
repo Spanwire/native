@@ -40,6 +40,17 @@
          </BuildableReference>
       </MacroExpansion>
       <Testables>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "B4904A3A10CA2D48E32C0505"
+               BuildableName = "spanwire_iOSUITests.xctest"
+               BlueprintName = "spanwire_iOSUITests"
+               ReferencedContainer = "container:spanwire.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
       </Testables>
       <CommandLineArguments>
       </CommandLineArguments>
