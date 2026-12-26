@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/mobile-schema.json",
   "identifier": "app-mobile",
-  "description": "On a phone the app's own bundled page may sign in to the hub, call its API and follow its live streams through the app, and listen to their events. A phone has no stations and no window to move, so it gets no door and no window command. No remote page gets any of it.",
+  "description": "On a phone the app's own bundled page may sign in to the hub, call its API and follow its live streams through the app, and listen to their events; in a build with notifications through Apple (the apple-push feature) it may turn them on and off. A phone has no stations and no window to move, so it gets no door and no window command. No remote page gets any of it.",
   "windows": ["main"],
   "platforms": ["iOS", "android"],
   "permissions": [
@@ -11,6 +11,8 @@
     "allow-hub-sign-out",
     "allow-hub-request",
     "allow-hub-stream-open",
-    "allow-hub-stream-close"
+    "allow-hub-stream-close",
+    "allow-push-apple-on",
+    "allow-push-apple-off"
   ]
 }
