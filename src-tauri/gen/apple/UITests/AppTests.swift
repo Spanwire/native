@@ -57,6 +57,76 @@ final class AppTests: XCTestCase {
         app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
     }
 
+    /// What the open session shows, each line counted: the conversation so far, to be the same after a reconnect.
+    let conversation = [
+        "Fix the flaky upload test",
+        "The upload test races the progress event",
+        "Tests passed.",
+        "Thanks, please open the pull request",
+        "You said: Thanks, please open the pull request",
+    ]
+
+    func counts(_ app: XCUIApplication) -> [Int] {
+        conversation.map { app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", $0)).count }
+    }
+
+    /// Whether the hub answers at all: through the web image, a stopped hub is a 502 or no answer.
+    func hubAnswers() -> Bool {
+        let hub = URL(string: env["SPANWIRE_HUB_URL"] ?? "http://localhost:3300")!.appendingPathComponent("api/v1/me")
+        var status = 0
+        let done = DispatchSemaphore(value: 0)
+        var req = URLRequest(url: hub)
+        req.timeoutInterval = 3
+        URLSession.shared.dataTask(with: req) { _, res, _ in
+            status = (res as? HTTPURLResponse)?.statusCode ?? 0
+            done.signal()
+        }.resume()
+        done.wait()
+        return status > 0 && status < 500
+    }
+
+    /// SPANWIRE_RECONNECT: a minute in the background, then a stop and start of the hub (scripts/ios-simulator.sh
+    /// restarts it while the test waits); each time the conversation comes back complete, nothing in it twice, and a
+    /// message after the restart is answered.
+    func reconnects(_ app: XCUIApplication) throws {
+        let before = counts(app)
+        XCTAssertFalse(before.contains(0), "the conversation before the reconnects is incomplete: \(before)")
+
+        XCUIDevice.shared.press(.home)
+        sleep(60)
+        app.activate()
+        sleep(5)
+        XCTAssertTrue(labelled(app, containing: "You said: Thanks, please open the pull request").waitForExistence(timeout: 30))
+        XCTAssertEqual(counts(app), before, "after a minute in the background")
+        shot("12-back-from-the-background")
+
+        var down = false
+        for _ in 0..<180 where !down {
+            down = !hubAnswers()
+            sleep(1)
+        }
+        XCTAssertTrue(down, "the hub never stopped")
+        var up = false
+        for _ in 0..<180 where !up {
+            up = hubAnswers()
+            sleep(1)
+        }
+        XCTAssertTrue(up, "the hub never came back")
+        sleep(15)
+        XCTAssertEqual(counts(app), before, "after the hub's restart")
+        shot("13-after-the-hub-restarted")
+
+        let prompt = app.textViews["Prompt"]
+        prompt.tap()
+        prompt.typeText("And after the restart?")
+        app.buttons["Send"].tap()
+        XCTAssertTrue(labelled(app, containing: "You said: And after the restart?").waitForExistence(timeout: 60))
+        if app.buttons["Done"].exists { app.buttons["Done"].tap() }
+        sleep(2)
+        XCTAssertEqual(counts(app), before, "after a message after the restart")
+        shot("14-answered-after-the-restart")
+    }
+
     func testSignInAnswerAndSignOut() throws {
         let app = XCUIApplication()
         app.launchEnvironment["SPANWIRE_HUB_URL"] = env["SPANWIRE_HUB_URL"] ?? "http://localhost:3300"
@@ -116,6 +186,7 @@ final class AppTests: XCTestCase {
         sleep(1)
         shot("08-message-sent")
 
+        if env["SPANWIRE_RECONNECT", default: ""] != "" { try reconnects(app) }
         if env["SPANWIRE_STAY_SIGNED_IN", default: ""] != "" { return }
 
         // A swipe from the left edge opens the side bar, the way back to the conversations on a phone.

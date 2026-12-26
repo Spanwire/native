@@ -553,6 +553,9 @@ impl Hub {
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.starts_with("text/event-stream"));
+        if away(status.as_u16()) {
+            return StreamEnd::Lost(format!("the hub can't be reached right now ({status})"));
+        }
         if !status.is_success() || !sse {
             // As an EventSource does: an answer that is no stream fails it for good.
             let body = res.text().unwrap_or_default();
@@ -618,9 +621,8 @@ impl Hub {
         );
         let ws = match res {
             Ok(Upgrade::Open(ws)) => ws,
-            // The hub can't check the token right now (starting, its database away): trying again helps.
-            Ok(Upgrade::Refused(503)) => {
-                return SocketEnd::Lost("the hub can't check the sign-in right now".into())
+            Ok(Upgrade::Refused(status)) if away(status) => {
+                return SocketEnd::Lost(format!("the hub can't be reached right now ({status})"))
             }
             Ok(Upgrade::Refused(status)) => {
                 return SocketEnd::Refused {
@@ -746,6 +748,12 @@ fn ws_url(http: &str) -> Option<Url> {
     };
     url.set_scheme(scheme).ok()?;
     Some(url)
+}
+
+/// Whether an answer says the hub is away for now, not that it refuses: its proxy finds no hub while it restarts (502,
+/// 504), or the hub can't check the sign-in yet (503). Trying again helps, so a stream or socket isn't given up.
+fn away(status: u16) -> bool {
+    matches!(status, 502..=504)
 }
 
 /// Asks the hub to upgrade to its ACP WebSocket with `token`, offering the `acp` subprotocol. TLS (for `wss`) is
@@ -1148,28 +1156,9 @@ mod tests {
                                 .map(|h| h.value.to_string())
                         };
                         seen.live.push((path.to_string(), header("Last-Event-ID")));
-                        let sse =
-                            tiny_http::Header::from_bytes("Content-Type", "text/event-stream")
-                                .unwrap();
-                        let res =
-                            if header("Authorization") != Some(format!("Bearer {}", seen.valid)) {
-                                json(json!({ "error": "sign in first" }))
-                                    .with_status_code(401)
-                                    .boxed()
-                            } else if path == "/api/live/missing" {
-                                json(json!({ "error": "no such session" }))
-                                    .with_status_code(404)
-                                    .boxed()
-                            } else if path == "/api/live/page" {
-                                tiny_http::Response::from_string("<html>").boxed()
-                            } else if path == "/api/live/forever" {
-                                tiny_http::Response::new(200.into(), vec![sse], Pings, None, None)
-                                    .boxed()
-                            } else {
-                                tiny_http::Response::from_string(SESSION_STREAM)
-                                    .with_header(sse)
-                                    .boxed()
-                            };
+                        let signed_in =
+                            header("Authorization") == Some(format!("Bearer {}", seen.valid));
+                        let res = live(path, signed_in);
                         drop(seen);
                         let _ = req.respond(res);
                         continue;
@@ -1206,6 +1195,30 @@ mod tests {
             .iter()
             .find(|h| h.field.equiv(name))
             .map(|h| h.value.to_string())
+    }
+
+    /// The hub's answer on a live stream's path: a stream, or what a hub that has none for it answers.
+    fn live(path: &str, signed_in: bool) -> tiny_http::ResponseBox {
+        let sse = tiny_http::Header::from_bytes("Content-Type", "text/event-stream").unwrap();
+        let answer = |status: u16, body: String| {
+            tiny_http::Response::from_string(body)
+                .with_status_code(status)
+                .boxed()
+        };
+        if !signed_in {
+            return answer(401, json!({ "error": "sign in first" }).to_string());
+        }
+        match path {
+            "/api/live/missing" => answer(404, json!({ "error": "no such session" }).to_string()),
+            "/api/live/away" => answer(502, "Bad Gateway".into()),
+            "/api/live/page" => answer(200, "<html>".into()),
+            "/api/live/forever" => {
+                tiny_http::Response::new(200.into(), vec![sse], Pings, None, None).boxed()
+            }
+            _ => tiny_http::Response::from_string(SESSION_STREAM)
+                .with_header(sse)
+                .boxed(),
+        }
     }
 
     /// The hub's answer to an upgrade to the ACP socket, as `backend/hub/acp.ts` gives it: a bare 401 without the valid
@@ -1393,9 +1406,11 @@ mod tests {
                 ..
             })
         ));
-        seen.lock().unwrap().socket_refuses = Some(503);
-        let (_send, got) = open_socket(&hub, ACP_PATH);
-        assert!(matches!(next(&got), Err(SocketEnd::Lost(_))));
+        for away in [502, 503, 504] {
+            seen.lock().unwrap().socket_refuses = Some(away);
+            let (_send, got) = open_socket(&hub, ACP_PATH);
+            assert!(matches!(next(&got), Err(SocketEnd::Lost(_))), "{away}");
+        }
         assert!(hub.signed_in());
         assert_eq!(*changes.lock().unwrap(), vec![true]);
     }
@@ -1557,6 +1572,17 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn a_hub_away_behind_its_proxy_is_tried_again() {
+        let (base, _) = fake_hub();
+        let (hub, _, _) = hub(&base);
+        hub.sign_in().unwrap();
+        let (got, end) = follow(&hub, "/api/live/away", None);
+        assert!(got.is_empty());
+        assert!(matches!(end, StreamEnd::Lost(ref e) if e.contains("502")));
+        assert!(hub.signed_in());
     }
 
     #[test]
