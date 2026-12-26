@@ -1,0 +1,138 @@
+import XCTest
+
+/// The app in the simulator against a development hub with test data (scripts/ios-simulator.sh ui-test,
+/// Spanwire/spanwire#465): sign in through the system's sheet with the mailed code, see the sessions, open one, answer
+/// its permission question, send a message, swipe the side bar open, sign out. A screenshot after each step goes to
+/// SPANWIRE_SCREENSHOTS.
+///
+/// The hub's test data is a station "Studio Mac" of phone@example.com with three sessions, one of them asking to run
+/// `npm test`, which answers a prompt with "You said: …" (the handover on Spanwire/spanwire#465 says how to start it).
+@MainActor
+final class AppTests: XCTestCase {
+    let env = ProcessInfo.processInfo.environment
+    let email = "phone@example.com"
+
+    override func setUp() {
+        continueAfterFailure = false
+    }
+
+    func shot(_ name: String) {
+        let png = XCUIScreen.main.screenshot().pngRepresentation
+        if let dir = env["SPANWIRE_SCREENSHOTS"] {
+            try? png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(name).png"))
+        }
+    }
+
+    var mailpit: URL { URL(string: env["SPANWIRE_MAILPIT_URL"] ?? "http://localhost:8325")! }
+
+    /// The code in the newest sign-in mail to `to`, from Mailpit's API.
+    func mailedCode(to: String) throws -> String {
+        for _ in 0..<50 {
+            var search = URLComponents(url: mailpit.appendingPathComponent("api/v1/search"), resolvingAgainstBaseURL: false)!
+            search.queryItems = [URLQueryItem(name: "query", value: "to:\(to)")]
+            if let data = try? Data(contentsOf: search.url!),
+               let list = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let id = (list["messages"] as? [[String: Any]])?.first?["ID"] as? String,
+               let msg = try? Data(contentsOf: mailpit.appendingPathComponent("api/v1/message/\(id)")),
+               let text = (try? JSONSerialization.jsonObject(with: msg) as? [String: Any])?["Text"] as? String,
+               let range = text.range(of: #"\b\d{6}\b"#, options: .regularExpression) {
+                return String(text[range])
+            }
+            usleep(200_000)
+        }
+        XCTFail("no sign-in mail for \(to) reached \(mailpit)")
+        return ""
+    }
+
+    /// Mailpit emptied, so the next code read is the one just sent.
+    func deleteMail() {
+        var req = URLRequest(url: mailpit.appendingPathComponent("api/v1/messages"))
+        req.httpMethod = "DELETE"
+        let done = DispatchSemaphore(value: 0)
+        URLSession.shared.dataTask(with: req) { _, _, _ in done.signal() }.resume()
+        done.wait()
+    }
+
+    func labelled(_ app: XCUIApplication, containing text: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+    }
+
+    func testSignInAnswerAndSignOut() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment["SPANWIRE_HUB_URL"] = env["SPANWIRE_HUB_URL"] ?? "http://localhost:3300"
+        app.launch()
+
+        // Signed out: the app's own page asks to sign in.
+        let signIn = app.webViews.buttons["Sign in"]
+        XCTAssertTrue(signIn.waitForExistence(timeout: 30))
+        shot("01-signed-out")
+
+        // The system's sign-in sheet with the hub's sign-in page: the address, then the mailed code, then the consent.
+        signIn.tap()
+        let address = app.textFields["Email"]
+        XCTAssertTrue(address.waitForExistence(timeout: 30))
+        deleteMail()
+        address.tap()
+        address.typeText(email)
+        shot("02-sheet-address")
+        address.typeText("\n")
+        let code = app.textFields["Code"]
+        XCTAssertTrue(code.waitForExistence(timeout: 30))
+        code.tap()
+        code.typeText(try mailedCode(to: email) + "\n")
+        let allow = app.buttons["Allow"]
+        XCTAssertTrue(allow.waitForExistence(timeout: 30))
+        shot("03-sheet-consent")
+        allow.tap()
+
+        // Back in the app, signed in: the side bar lists the station's sessions.
+        let openBar = app.buttons["Open the side bar"]
+        XCTAssertTrue(openBar.waitForExistence(timeout: 30))
+        openBar.tap()
+        let waiting = labelled(app, containing: "Fix the flaky upload test")
+        XCTAssertTrue(waiting.waitForExistence(timeout: 30))
+        XCTAssertTrue(labelled(app, containing: "Renew the certificates").exists)
+        sleep(1)
+        shot("04-sessions")
+
+        // The session that waits: its conversation and the permission question.
+        app.links.matching(NSPredicate(format: "label BEGINSWITH 'Fix the flaky upload test'")).firstMatch.tap()
+        let yes = app.buttons["Yes"]
+        XCTAssertTrue(yes.waitForExistence(timeout: 30))
+        shot("05-session-asks")
+        yes.tap()
+        XCTAssertTrue(app.staticTexts["Tests passed."].waitForExistence(timeout: 30))
+        shot("06-permission-answered")
+
+        // A message, typed with the keyboard over the lower half of the screen.
+        let prompt = app.textViews["Prompt"]
+        prompt.tap()
+        prompt.typeText("Thanks, please open the pull request")
+        sleep(1)
+        shot("07-typing")
+        app.buttons["Send"].tap()
+        XCTAssertTrue(labelled(app, containing: "You said: Thanks, please open the pull request").waitForExistence(timeout: 30))
+        if app.buttons["Done"].exists { app.buttons["Done"].tap() }
+        sleep(1)
+        shot("08-message-sent")
+
+        if env["SPANWIRE_STAY_SIGNED_IN", default: ""] != "" { return }
+
+        // A swipe from the left edge opens the side bar, the way back to the conversations on a phone.
+        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.0, dy: 0.5))
+        edge.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5)))
+        XCTAssertTrue(app.buttons["Close the side bar"].waitForExistence(timeout: 10))
+        sleep(6) // until the "Sent." notice over the account menu has gone
+        shot("09-swiped-to-side-bar")
+
+        // Sign out from the account menu: the app forgets its tokens and asks to sign in again.
+        app.descendants(matching: .any)["Account menu for phone"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Sign out"].waitForExistence(timeout: 10))
+        shot("10-account-menu")
+        // WebKit reports the last item's frame from its top to far below the menu, so XCTest finds no point to tap in
+        // it: tapped just below its top edge instead (an item is 37 points tall).
+        app.buttons["Sign out"].coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 60, dy: 18)).tap()
+        XCTAssertTrue(app.webViews.buttons["Sign in"].waitForExistence(timeout: 30))
+        shot("11-signed-out-again")
+    }
+}
