@@ -6,7 +6,10 @@
 #   scripts/ios-simulator.sh ui-test <hub URL> <Mailpit URL>
 #                                               drives it there (src-tauri/gen/apple/UITests) against a development hub
 #                                               with its test data; screenshots in build/ios-simulator/screenshots;
-#                                               SPANWIRE_STAY_SIGNED_IN=1 stops before signing out
+#                                               SPANWIRE_STAY_SIGNED_IN=1 stops before signing out;
+#                                               SPANWIRE_RESTART_HUB="<command>" also puts the app in the background
+#                                               for a minute and runs the command (it stops and starts the hub) once
+#                                               the app is back: the conversation must come back as it was
 #
 # It builds the Rust library itself and then the Xcode project in src-tauri/gen/apple, which skips Tauri's own Rust
 # step (SPANWIRE_RUST_BUILT). So it needs no running `tauri ios build`, which wants a simulator runtime of exactly the
@@ -77,9 +80,18 @@ ui_test() {
   xcrun simctl keychain "$device" reset
   rm -rf "$out/screenshots" "$out/ui-test.xcresult"
   mkdir -p "$out/screenshots"
+  local restart="" status=0
+  if [ -n "${SPANWIRE_RESTART_HUB:-}" ]; then
+    # Once the test is back from the background (its screenshot), the hub stops and starts while the test waits.
+    (
+      until [ -e "$out/screenshots/12-back-from-the-background.png" ]; do sleep 1; done
+      eval "$SPANWIRE_RESTART_HUB"
+    ) &
+    restart=$!
+  fi
   # TEST_RUNNER_ variables reach the tests without the prefix; the simulator shares this Mac's file system.
   TEST_RUNNER_SPANWIRE_HUB_URL="$1" TEST_RUNNER_SPANWIRE_MAILPIT_URL="$2" TEST_RUNNER_SPANWIRE_SCREENSHOTS="$out/screenshots" \
-    TEST_RUNNER_SPANWIRE_STAY_SIGNED_IN="${SPANWIRE_STAY_SIGNED_IN:-}" \
+    TEST_RUNNER_SPANWIRE_STAY_SIGNED_IN="${SPANWIRE_STAY_SIGNED_IN:-}" TEST_RUNNER_SPANWIRE_RECONNECT="${SPANWIRE_RESTART_HUB:+1}" \
     xcodebuild -quiet \
     -project "$root/src-tauri/gen/apple/spanwire.xcodeproj" \
     -scheme spanwire_iOS \
@@ -89,7 +101,11 @@ ui_test() {
     -resultBundlePath "$out/ui-test.xcresult" \
     CODE_SIGN_IDENTITY=- \
     SPANWIRE_RUST_BUILT=1 \
-    test
+    test || status=$?
+  if [ -n "$restart" ]; then
+    kill "$restart" 2>/dev/null || true
+  fi
+  return "$status"
 }
 
 case "${1:-}" in
