@@ -819,70 +819,99 @@ fn relay<S: Read + Write>(
     let mut heard = Instant::now();
     let mut pinged = Instant::now();
     loop {
-        loop {
-            match outgoing.try_recv() {
-                Ok(Outgoing::Text(text)) => match ws.send(Message::text(text)) {
-                    // Sent once the hub takes it: the next read writes what is left.
-                    Err(e) if idle(&e) => {}
-                    Err(e) => return SocketEnd::Lost(format!("the socket broke off: {e}")),
-                    Ok(()) => {}
-                },
-                Ok(Outgoing::Close) | Err(TryRecvError::Disconnected) => return close(ws),
-                Err(TryRecvError::Empty) => break,
-            }
+        if let Some(end) = send_outgoing(&mut ws, outgoing) {
+            return end;
         }
-        match ws.read() {
-            Ok(Message::Text(text)) => {
+        let end = match ws.read() {
+            Ok(message) => {
                 heard = Instant::now();
-                on(Socket::Message(text.to_string()));
+                received(&mut ws, message, &mut on)
             }
-            Ok(Message::Binary(bytes)) => {
-                heard = Instant::now();
-                if let Ok(text) = String::from_utf8(bytes.to_vec()) {
-                    on(Socket::Message(text));
-                }
-            }
-            Ok(Message::Close(frame)) => {
-                // The answering close goes out with this flush.
-                let _ = ws.flush();
-                return SocketEnd::Closed {
-                    code: frame.as_ref().map(|f| u16::from(f.code)),
-                    reason: frame.map(|f| f.reason.to_string()).unwrap_or_default(),
-                };
-            }
-            Ok(_) => heard = Instant::now(),
-            Err(e) if idle(&e) => {
-                if heard.elapsed() > SOCKET_QUIET * 3 {
-                    return SocketEnd::Lost("the hub stopped answering".into());
-                }
-                if heard.elapsed() > SOCKET_QUIET && pinged.elapsed() > SOCKET_QUIET {
-                    pinged = Instant::now();
-                    let _ = ws.send(Message::Ping(Default::default()));
-                }
-            }
-            Err(tungstenite::Error::ConnectionClosed) => {
-                return SocketEnd::Closed {
-                    code: None,
-                    reason: String::new(),
-                }
-            }
-            Err(e) => return SocketEnd::Lost(format!("the socket broke off: {e}")),
+            Err(e) if idle(&e) => keep_alive(&mut ws, heard, &mut pinged),
+            Err(tungstenite::Error::ConnectionClosed) => Some(SocketEnd::Closed {
+                code: None,
+                reason: String::new(),
+            }),
+            Err(e) => Some(SocketEnd::Lost(format!("the socket broke off: {e}"))),
+        };
+        if let Some(end) = end {
+            return end;
         }
     }
 }
 
+/// Sends what the page has sent since the last look; a message the hub doesn't take at once goes out with the next
+/// read. The page closing the socket, or letting go of it, closes it.
+fn send_outgoing<S: Read + Write>(
+    ws: &mut WebSocket<S>,
+    outgoing: &Receiver<Outgoing>,
+) -> Option<SocketEnd> {
+    loop {
+        let text = match outgoing.try_recv() {
+            Ok(Outgoing::Text(text)) => text,
+            Ok(Outgoing::Close) | Err(TryRecvError::Disconnected) => return Some(close(ws)),
+            Err(TryRecvError::Empty) => return None,
+        };
+        let failed = ws.send(Message::text(text)).err().filter(|e| !idle(e));
+        if let Some(e) = failed {
+            return Some(SocketEnd::Lost(format!("the socket broke off: {e}")));
+        }
+    }
+}
+
+/// One of the hub's messages: text for the page (binary too, when it is UTF-8), or its close.
+fn received<S: Read + Write>(
+    ws: &mut WebSocket<S>,
+    message: Message,
+    on: &mut impl FnMut(Socket),
+) -> Option<SocketEnd> {
+    match message {
+        Message::Text(text) => on(Socket::Message(text.to_string())),
+        Message::Binary(bytes) => String::from_utf8(bytes.to_vec())
+            .ok()
+            .map(Socket::Message)
+            .into_iter()
+            .for_each(on),
+        Message::Close(frame) => {
+            // The answering close goes out with this flush.
+            let _ = ws.flush();
+            return Some(SocketEnd::Closed {
+                code: frame.as_ref().map(|f| u16::from(f.code)),
+                reason: frame.map(|f| f.reason.to_string()).unwrap_or_default(),
+            });
+        }
+        _ => {}
+    }
+    None
+}
+
+/// Pings a hub that has been quiet for a while; one quiet for much longer is lost.
+fn keep_alive<S: Read + Write>(
+    ws: &mut WebSocket<S>,
+    heard: Instant,
+    pinged: &mut Instant,
+) -> Option<SocketEnd> {
+    if heard.elapsed() > SOCKET_QUIET * 3 {
+        return Some(SocketEnd::Lost("the hub stopped answering".into()));
+    }
+    if heard.elapsed() > SOCKET_QUIET && pinged.elapsed() > SOCKET_QUIET {
+        *pinged = Instant::now();
+        let _ = ws.send(Message::Ping(Default::default()));
+    }
+    None
+}
+
 /// Closes a socket for the page, and waits a moment for the hub's close.
-fn close<S: Read + Write>(mut ws: WebSocket<S>) -> SocketEnd {
+fn close<S: Read + Write>(ws: &mut WebSocket<S>) -> SocketEnd {
     let _ = ws.close(Some(CloseFrame {
         code: CloseCode::Normal,
         reason: "".into(),
     }));
     let until = Instant::now() + SOCKET_WITHIN;
     while Instant::now() < until {
-        match ws.read() {
-            Err(e) if idle(&e) => {}
-            Err(_) => break,
-            Ok(_) => {}
+        let ended = ws.read().err().is_some_and(|e| !idle(&e));
+        if ended {
+            break;
         }
     }
     SocketEnd::Stopped
@@ -1108,40 +1137,7 @@ mod tests {
                         }
                     }
                     ACP_PATH => {
-                        let header = |name: &'static str| {
-                            req.headers()
-                                .iter()
-                                .find(|h| h.field.equiv(name))
-                                .map(|h| h.value.to_string())
-                        };
-                        seen.sockets
-                            .push(header("Sec-WebSocket-Protocol").unwrap_or_default());
-                        let refused =
-                            if header("Authorization") != Some(format!("Bearer {}", seen.valid)) {
-                                Some(401)
-                            } else {
-                                seen.socket_refuses
-                            };
-                        drop(seen);
-                        if let Some(status) = refused {
-                            let _ = req.respond(tiny_http::Response::empty(status));
-                            continue;
-                        }
-                        let accept = tungstenite::handshake::derive_accept_key(
-                            header("Sec-WebSocket-Key").unwrap().as_bytes(),
-                        );
-                        let res = tiny_http::Response::empty(101)
-                            .with_header(
-                                tiny_http::Header::from_bytes("Sec-WebSocket-Accept", accept)
-                                    .unwrap(),
-                            )
-                            .with_header(
-                                tiny_http::Header::from_bytes("Sec-WebSocket-Protocol", "acp")
-                                    .unwrap(),
-                            );
-                        let stream = req.upgrade("websocket", res);
-                        let s = s.clone();
-                        std::thread::spawn(move || acp(stream, s));
+                        upgrade_acp(req, seen, &s);
                         continue;
                     }
                     path if path.starts_with("/api/live/") => {
@@ -1202,6 +1198,44 @@ mod tests {
             }
         });
         (base, seen)
+    }
+
+    /// The value of a request's header.
+    fn header(req: &tiny_http::Request, name: &'static str) -> Option<String> {
+        req.headers()
+            .iter()
+            .find(|h| h.field.equiv(name))
+            .map(|h| h.value.to_string())
+    }
+
+    /// The hub's answer to an upgrade to the ACP socket, as `backend/hub/acp.ts` gives it: a bare 401 without the valid
+    /// token, the status `socket_refuses` names, or the socket with the `acp` subprotocol.
+    fn upgrade_acp(
+        req: tiny_http::Request,
+        mut seen: std::sync::MutexGuard<'_, Seen>,
+        shared: &Arc<Mutex<Seen>>,
+    ) {
+        seen.sockets
+            .push(header(&req, "Sec-WebSocket-Protocol").unwrap_or_default());
+        let valid = header(&req, "Authorization") == Some(format!("Bearer {}", seen.valid));
+        let refused = if valid {
+            seen.socket_refuses
+        } else {
+            Some(401)
+        };
+        drop(seen);
+        if let Some(status) = refused {
+            let _ = req.respond(tiny_http::Response::empty(status));
+            return;
+        }
+        let key = header(&req, "Sec-WebSocket-Key").unwrap();
+        let accept = tungstenite::handshake::derive_accept_key(key.as_bytes());
+        let res = tiny_http::Response::empty(101)
+            .with_header(tiny_http::Header::from_bytes("Sec-WebSocket-Accept", accept).unwrap())
+            .with_header(tiny_http::Header::from_bytes("Sec-WebSocket-Protocol", "acp").unwrap());
+        let stream = req.upgrade("websocket", res);
+        let shared = shared.clone();
+        std::thread::spawn(move || acp(stream, shared));
     }
 
     /// The hub's end of the ACP socket: answers each message with "echo <message>", and closes the socket itself

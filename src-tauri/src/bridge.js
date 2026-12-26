@@ -129,6 +129,26 @@
       on(kind);
     }
   };
+  // A socket the app refused to open closes at once, for good.
+  const refuseSocket = ({ id, on }) => {
+    if (sockets.delete(id)) {
+      on("close", { retry: false, error: "the app refused the socket" });
+    }
+  };
+  const closeSocket = ({ id, opened }) => {
+    if (sockets.delete(id)) {
+      opened.then(() => invoke("hub_socket_close", { id })).catch(() => {});
+    }
+  };
+  // Sent once the app has the socket: what the page sends before the hub took it goes out once it has.
+  const sendOnSocket = ({ id, opened }, text) => opened.then(() => invoke("hub_socket_send", { id, text }));
+  const openSocket = (path, on) => {
+    const socket = { id: crypto.randomUUID(), on };
+    sockets.set(socket.id, on);
+    socket.opened = invoke("hub_socket_open", { id: socket.id, path });
+    socket.opened.catch(() => refuseSocket(socket));
+    return Object.freeze({ send: sendOnSocket.bind(null, socket), close: closeSocket.bind(null, socket) });
+  };
   const hub = Object.freeze({
     get signedIn() {
       return signedIn;
@@ -143,26 +163,7 @@
       for (const event of events) source.addEventListener(event, (e) => on(event, parse(e.data)));
       return () => source.close();
     },
-    socket(path, on) {
-      const id = crypto.randomUUID();
-      sockets.set(id, on);
-      const opened = invoke("hub_socket_open", { id, path });
-      opened.catch(() => {
-        if (sockets.delete(id)) {
-          on("close", { retry: false, error: "the app refused the socket" });
-        }
-      });
-      return Object.freeze({
-        send(text) {
-          return opened.then(() => invoke("hub_socket_send", { id, text }));
-        },
-        close() {
-          if (sockets.delete(id)) {
-            opened.then(() => invoke("hub_socket_close", { id })).catch(() => {});
-          }
-        },
-      });
-    },
+    socket: openSocket,
   });
   const native = { hub, platform };
   if (computer) {
