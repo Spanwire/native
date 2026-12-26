@@ -15,6 +15,9 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 # A build for the acceptance test (acceptance/): tokens in memory, not the keychain, and sign-in answered by the test's
 # hub instead of the system browser. Never in a release.
 acceptance = []
+# Notifications through Apple's push service on the iPhone (push.rs): off, because it needs the aps-environment
+# entitlement, so a paid Apple Developer team, and the hub's half (Spanwire/spanwire#464, step 3).
+apple-push = []
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -50,6 +53,6 @@ security-framework = "3"
 core-foundation = "0.10"
 objc2 = "0.6"
 block2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSString", "NSURL", "NSError", "NSSet", "NSArray", "NSEnumerator"] }
+objc2-foundation = { version = "0.3", features = ["NSString", "NSData", "NSURL", "NSError", "NSSet", "NSArray", "NSEnumerator"] }
 objc2-ui-kit = { version = "0.3", features = ["UIApplication", "UIWindow", "UIScene", "UIWindowScene", "UIResponder", "UIView", "UISceneDefinitions"] }
 objc2-authentication-services = { version = "0.3", features = ["ASWebAuthenticationSession", "ASWebAuthenticationSessionCallback", "ASFoundation", "block2"] }

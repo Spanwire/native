@@ -9,6 +9,9 @@
 // - window.spanwireNative.hub: the hub, through the app, which holds the token (the page never does).
 //   - signedIn: whether the person is signed in; "spanwire:hub" on window after every change (detail: { signedIn }).
 //   - signIn(): sign-in in the system browser (on the iPhone its sign-in sheet), resolving once the app has its tokens; signOut().
+//   - push.apple.on(lang), push.apple.off(): only in an iPhone build with notifications through Apple (the apple-push
+//     feature): asks the person, registers with Apple and gives the hub the device token (resolving with it), or takes
+//     it back. Without them there is no push.
 //   - request(method, path, body): a call to the hub's /api/v1, resolving with { status, body }, as fetch would. Signed
 //     out (no token, or the hub no longer takes it) it resolves with { status: 401, body: { error: "not signed in" } };
 //     it rejects only when the hub can't be reached.
@@ -112,6 +115,18 @@
       }
     }
   }
+  // Notifications through Apple, only in an iPhone build with them (push.rs); else there is no hub.push.
+  let push;
+  if (platform === "ios" && "__SPANWIRE_APPLE_PUSH__" === "on") {
+    push = Object.freeze({
+      apple: Object.freeze({
+        on(lang) {
+          return invoke("push_apple_on", { lang });
+        },
+        off: () => invoke("push_apple_off"),
+      }),
+    });
+  }
   // The hub's sockets by their id, each with the page's `on`; a closed one is gone, so a late message finds nothing.
   const sockets = new Map();
   const socketEvent = ({ payload }) => {
@@ -150,6 +165,7 @@
     return Object.freeze({ send: sendOnSocket.bind(null, socket), close: closeSocket.bind(null, socket) });
   };
   const hub = Object.freeze({
+    ...(push && { push }),
     get signedIn() {
       return signedIn;
     },

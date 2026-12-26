@@ -10,6 +10,9 @@
 mod door;
 mod hub;
 mod phone;
+// Tested in every build; in the app only with the apple-push feature.
+#[cfg(any(feature = "apple-push", test))]
+mod push;
 #[cfg(target_os = "ios")]
 mod sheet;
 
@@ -46,6 +49,14 @@ fn bridge() -> String {
     let text_size = 1.0;
     include_str!("bridge.js")
         .replace("__SPANWIRE_PLATFORM__", PLATFORM)
+        .replace(
+            "__SPANWIRE_APPLE_PUSH__",
+            if cfg!(feature = "apple-push") {
+                "on"
+            } else {
+                "off"
+            },
+        )
         .replace("__SPANWIRE_TEXT_SIZE__", &text_size.to_string())
 }
 
@@ -305,7 +316,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
 }
 
 /// The page's commands on the iPhone: the hub's alone, with no door to reach.
-#[cfg(all(mobile, not(feature = "acceptance")))]
+#[cfg(all(mobile, not(feature = "acceptance"), not(feature = "apple-push")))]
 fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         hub_signed_in,
@@ -318,6 +329,54 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         hub_socket_send,
         hub_socket_close
     ]
+}
+
+/// The iPhone's commands with notifications through Apple (push.rs).
+#[cfg(all(mobile, not(feature = "acceptance"), feature = "apple-push"))]
+fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
+    tauri::generate_handler![
+        hub_signed_in,
+        hub_sign_in,
+        hub_sign_out,
+        hub_request,
+        hub_stream_open,
+        hub_stream_close,
+        hub_socket_open,
+        hub_socket_send,
+        hub_socket_close,
+        push_apple_on,
+        push_apple_off
+    ]
+}
+
+/// `spanwireNative.hub.push.apple.on(lang)`: asks the person, registers with Apple and gives the hub the device token
+/// for notifications written in `lang`; resolves with the token.
+#[cfg(all(target_os = "ios", feature = "apple-push"))]
+#[tauri::command]
+async fn push_apple_on(
+    app: tauri::AppHandle,
+    hub: tauri::State<'_, hub::Hub>,
+    lang: String,
+) -> Result<String, String> {
+    let hub = hub.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        push::turn_on(&push::apple::Device(app), &hub, &lang)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// `spanwireNative.hub.push.apple.off()`: the hub forgets this iPhone's token.
+#[cfg(all(target_os = "ios", feature = "apple-push"))]
+#[tauri::command]
+async fn push_apple_off(
+    app: tauri::AppHandle,
+    hub: tauri::State<'_, hub::Hub>,
+) -> Result<(), String> {
+    let hub = hub.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || push::turn_off(&push::apple::Device(app), &hub))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// The page's commands, and the driver's report.
