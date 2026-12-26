@@ -553,6 +553,9 @@ impl Hub {
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.starts_with("text/event-stream"));
+        if away(status.as_u16()) {
+            return StreamEnd::Lost(format!("the hub can't be reached right now ({status})"));
+        }
         if !status.is_success() || !sse {
             // As an EventSource does: an answer that is no stream fails it for good.
             let body = res.text().unwrap_or_default();
@@ -618,9 +621,8 @@ impl Hub {
         );
         let ws = match res {
             Ok(Upgrade::Open(ws)) => ws,
-            // The hub can't check the token right now (starting, its database away): trying again helps.
-            Ok(Upgrade::Refused(503)) => {
-                return SocketEnd::Lost("the hub can't check the sign-in right now".into())
+            Ok(Upgrade::Refused(status)) if away(status) => {
+                return SocketEnd::Lost(format!("the hub can't be reached right now ({status})"))
             }
             Ok(Upgrade::Refused(status)) => {
                 return SocketEnd::Refused {
@@ -746,6 +748,12 @@ fn ws_url(http: &str) -> Option<Url> {
     };
     url.set_scheme(scheme).ok()?;
     Some(url)
+}
+
+/// Whether an answer says the hub is away for now, not that it refuses: its proxy finds no hub while it restarts (502,
+/// 504), or the hub can't check the sign-in yet (503). Trying again helps, so a stream or socket isn't given up.
+fn away(status: u16) -> bool {
+    matches!(status, 502..=504)
 }
 
 /// Asks the hub to upgrade to its ACP WebSocket with `token`, offering the `acp` subprotocol. TLS (for `wss`) is
@@ -1160,6 +1168,10 @@ mod tests {
                                 json(json!({ "error": "no such session" }))
                                     .with_status_code(404)
                                     .boxed()
+                            } else if path == "/api/live/away" {
+                                tiny_http::Response::from_string("Bad Gateway")
+                                    .with_status_code(502)
+                                    .boxed()
                             } else if path == "/api/live/page" {
                                 tiny_http::Response::from_string("<html>").boxed()
                             } else if path == "/api/live/forever" {
@@ -1393,9 +1405,11 @@ mod tests {
                 ..
             })
         ));
-        seen.lock().unwrap().socket_refuses = Some(503);
-        let (_send, got) = open_socket(&hub, ACP_PATH);
-        assert!(matches!(next(&got), Err(SocketEnd::Lost(_))));
+        for away in [502, 503, 504] {
+            seen.lock().unwrap().socket_refuses = Some(away);
+            let (_send, got) = open_socket(&hub, ACP_PATH);
+            assert!(matches!(next(&got), Err(SocketEnd::Lost(_))), "{away}");
+        }
         assert!(hub.signed_in());
         assert_eq!(*changes.lock().unwrap(), vec![true]);
     }
@@ -1557,6 +1571,17 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn a_hub_away_behind_its_proxy_is_tried_again() {
+        let (base, _) = fake_hub();
+        let (hub, _, _) = hub(&base);
+        hub.sign_in().unwrap();
+        let (got, end) = follow(&hub, "/api/live/away", None);
+        assert!(got.is_empty());
+        assert!(matches!(end, StreamEnd::Lost(ref e) if e.contains("502")));
+        assert!(hub.signed_in());
     }
 
     #[test]
