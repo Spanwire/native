@@ -30,6 +30,7 @@ const session = (id, name, state) => ({
   sessionId: id,
   shortId: id.slice(0, 6),
   name,
+  label: name, // what the page shows: the hub computes it (Spanwire/spanwire#404)
   kind: "claude",
   cwd: "/Users/marcel/work",
   startedAt: new Date().toISOString(),
