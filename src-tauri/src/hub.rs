@@ -1156,32 +1156,9 @@ mod tests {
                                 .map(|h| h.value.to_string())
                         };
                         seen.live.push((path.to_string(), header("Last-Event-ID")));
-                        let sse =
-                            tiny_http::Header::from_bytes("Content-Type", "text/event-stream")
-                                .unwrap();
-                        let res =
-                            if header("Authorization") != Some(format!("Bearer {}", seen.valid)) {
-                                json(json!({ "error": "sign in first" }))
-                                    .with_status_code(401)
-                                    .boxed()
-                            } else if path == "/api/live/missing" {
-                                json(json!({ "error": "no such session" }))
-                                    .with_status_code(404)
-                                    .boxed()
-                            } else if path == "/api/live/away" {
-                                tiny_http::Response::from_string("Bad Gateway")
-                                    .with_status_code(502)
-                                    .boxed()
-                            } else if path == "/api/live/page" {
-                                tiny_http::Response::from_string("<html>").boxed()
-                            } else if path == "/api/live/forever" {
-                                tiny_http::Response::new(200.into(), vec![sse], Pings, None, None)
-                                    .boxed()
-                            } else {
-                                tiny_http::Response::from_string(SESSION_STREAM)
-                                    .with_header(sse)
-                                    .boxed()
-                            };
+                        let signed_in =
+                            header("Authorization") == Some(format!("Bearer {}", seen.valid));
+                        let res = live(path, signed_in);
                         drop(seen);
                         let _ = req.respond(res);
                         continue;
@@ -1218,6 +1195,30 @@ mod tests {
             .iter()
             .find(|h| h.field.equiv(name))
             .map(|h| h.value.to_string())
+    }
+
+    /// The hub's answer on a live stream's path: a stream, or what a hub that has none for it answers.
+    fn live(path: &str, signed_in: bool) -> tiny_http::ResponseBox {
+        let sse = tiny_http::Header::from_bytes("Content-Type", "text/event-stream").unwrap();
+        let answer = |status: u16, body: String| {
+            tiny_http::Response::from_string(body)
+                .with_status_code(status)
+                .boxed()
+        };
+        if !signed_in {
+            return answer(401, json!({ "error": "sign in first" }).to_string());
+        }
+        match path {
+            "/api/live/missing" => answer(404, json!({ "error": "no such session" }).to_string()),
+            "/api/live/away" => answer(502, "Bad Gateway".into()),
+            "/api/live/page" => answer(200, "<html>".into()),
+            "/api/live/forever" => {
+                tiny_http::Response::new(200.into(), vec![sse], Pings, None, None).boxed()
+            }
+            _ => tiny_http::Response::from_string(SESSION_STREAM)
+                .with_header(sse)
+                .boxed(),
+        }
     }
 
     /// The hub's answer to an upgrade to the ACP socket, as `backend/hub/acp.ts` gives it: a bare 401 without the valid
