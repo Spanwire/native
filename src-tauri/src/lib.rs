@@ -183,6 +183,91 @@ fn hub_stream_close(streams: tauri::State<'_, Streams>, id: String) {
     }
 }
 
+/// The sockets the page has open through the app, by the id the page gave each: where what it sends goes.
+#[derive(Default)]
+struct Sockets(
+    std::sync::Mutex<std::collections::HashMap<String, std::sync::mpsc::Sender<hub::Outgoing>>>,
+);
+
+/// `spanwireNative.hub.socket(path)`: the hub's ACP WebSocket (`/api/live/acp` only), opened by the app with its
+/// token, which the page never sees. What it gives comes as `hub:socket` events with the page's `id`: `open`, each
+/// `message`, then `close` (with `retry` when opening a new one may help), unless the page closed it.
+#[tauri::command]
+fn hub_socket_open(
+    app: tauri::AppHandle,
+    hub: tauri::State<'_, hub::Hub>,
+    sockets: tauri::State<'_, Sockets>,
+    id: String,
+    path: String,
+) -> Result<(), String> {
+    let (send, outgoing) = std::sync::mpsc::channel();
+    {
+        let mut open = sockets.0.lock().unwrap();
+        if open.contains_key(&id) {
+            return Err(format!("a socket {id} is open already"));
+        }
+        open.insert(id.clone(), send);
+    }
+    let hub = hub.inner().clone();
+    std::thread::spawn(move || {
+        let emit = |payload: Value| {
+            let _ = app.emit_to("main", "hub:socket", payload);
+        };
+        let end = hub.socket(&path, &outgoing, |s| match s {
+            hub::Socket::Open => emit(json!({ "id": id, "kind": "open" })),
+            hub::Socket::Message(data) => {
+                emit(json!({ "id": id, "kind": "message", "data": data }))
+            }
+        });
+        app.state::<Sockets>().0.lock().unwrap().remove(&id);
+        match end {
+            hub::SocketEnd::Stopped => {}
+            hub::SocketEnd::Closed { code, reason } => emit(json!({
+                "id": id,
+                "kind": "close",
+                "retry": true,
+                "code": code,
+                "reason": reason,
+            })),
+            hub::SocketEnd::Lost(error) => {
+                emit(json!({ "id": id, "kind": "close", "retry": true, "error": error }))
+            }
+            hub::SocketEnd::Refused { status, error } => emit(json!({
+                "id": id,
+                "kind": "close",
+                "retry": false,
+                "status": status,
+                "error": error,
+            })),
+        }
+    });
+    Ok(())
+}
+
+/// The page sends one text message on a socket; it goes out once the socket is open.
+#[tauri::command]
+fn hub_socket_send(
+    sockets: tauri::State<'_, Sockets>,
+    id: String,
+    text: String,
+) -> Result<(), String> {
+    sockets
+        .0
+        .lock()
+        .unwrap()
+        .get(&id)
+        .and_then(|s| s.send(hub::Outgoing::Text(text)).ok())
+        .ok_or_else(|| format!("no socket {id} is open"))
+}
+
+/// The page closes a socket: the app sends the hub its close.
+#[tauri::command]
+fn hub_socket_close(sockets: tauri::State<'_, Sockets>, id: String) {
+    if let Some(socket) = sockets.0.lock().unwrap().remove(&id) {
+        let _ = socket.send(hub::Outgoing::Close);
+    }
+}
+
 /// Whether the web view may show this address: only the app's own, bundled pages.
 fn bundled(url: &Url) -> bool {
     match url.scheme() {
@@ -223,7 +308,10 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         hub_sign_out,
         hub_request,
         hub_stream_open,
-        hub_stream_close
+        hub_stream_close,
+        hub_socket_open,
+        hub_socket_send,
+        hub_socket_close
     ]
 }
 
@@ -236,7 +324,10 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         hub_sign_out,
         hub_request,
         hub_stream_open,
-        hub_stream_close
+        hub_stream_close,
+        hub_socket_open,
+        hub_socket_send,
+        hub_socket_close
     ]
 }
 
@@ -250,6 +341,9 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         hub_request,
         hub_stream_open,
         hub_stream_close,
+        hub_socket_open,
+        hub_socket_send,
+        hub_socket_close,
         push_apple_on,
         push_apple_off
     ]
@@ -297,6 +391,9 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         hub_request,
         hub_stream_open,
         hub_stream_close,
+        hub_socket_open,
+        hub_socket_send,
+        hub_socket_close,
         acceptance_report
     ]
 }
@@ -398,6 +495,7 @@ pub fn run() {
             })?;
             app.manage(hub);
             app.manage(Streams::default());
+            app.manage(Sockets::default());
 
             #[cfg(desktop)]
             {

@@ -1,4 +1,4 @@
-// The bridge's live streams (bridge.js), against a fake of Tauri's IPC: `node --test src-tauri/src`.
+// The bridge's live streams and sockets (bridge.js), against a fake of Tauri's IPC: `node --test src-tauri/src`.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -138,6 +138,78 @@ test("a stream the app refuses to open is lost for good", async () => {
   assert.equal(timers.length, 0);
 });
 
+/** Opens the hub's ACP socket as the web UI would, with what its `on` heard. */
+function socket(native, path = "/api/live/acp") {
+  const heard = [];
+  const ws = native.hub.socket(path, (...event) => heard.push(event));
+  return { ws, heard };
+}
+
+/** The commands invoked for sockets, as JSON (they come from the bridge's own realm). */
+const socketCalls = (invoked) => JSON.stringify(invoked.filter((i) => i.cmd.startsWith("hub_socket_")));
+
+test("a socket's messages come in, and what the page sends goes to the app", async () => {
+  const { native, emit, invoked, tick } = app();
+  const { ws, heard } = socket(native);
+  const [{ args }] = invoked.filter((i) => i.cmd === "hub_socket_open");
+  const { id, path } = args;
+  assert.equal(path, "/api/live/acp");
+
+  emit("hub:socket", { id, kind: "open" });
+  emit("hub:socket", { id, kind: "message", data: '{"jsonrpc":"2.0"}' });
+  emit("hub:socket", { id: "another", kind: "message", data: "not for this one" });
+  await ws.send('{"jsonrpc":"2.0","id":1}');
+  assert.equal(JSON.stringify(heard), JSON.stringify([["open"], ["message", '{"jsonrpc":"2.0"}']]));
+  await tick();
+  assert.equal(
+    socketCalls(invoked),
+    JSON.stringify([
+      { cmd: "hub_socket_open", args: { id, path: "/api/live/acp" } },
+      { cmd: "hub_socket_send", args: { id, text: '{"jsonrpc":"2.0","id":1}' } },
+    ]),
+  );
+});
+
+test("the hub closing a socket tells the page once, with whether a new one may help", () => {
+  const { native, emit, invoked } = app();
+  const { heard } = socket(native);
+  const { id } = invoked.find((i) => i.cmd === "hub_socket_open").args;
+  emit("hub:socket", { id, kind: "open" });
+  emit("hub:socket", { id, kind: "close", retry: true, code: 1001, reason: "bye" });
+  emit("hub:socket", { id, kind: "message", data: "late" });
+  assert.equal(JSON.stringify(heard), JSON.stringify([["open"], ["close", { retry: true, code: 1001, reason: "bye" }]]));
+});
+
+test("a refused socket says so, and that a new one won't help", () => {
+  const { native, emit, invoked } = app();
+  const { heard } = socket(native);
+  const { id } = invoked.find((i) => i.cmd === "hub_socket_open").args;
+  emit("hub:socket", { id, kind: "close", retry: false, status: 401, error: "not signed in" });
+  assert.equal(JSON.stringify(heard), JSON.stringify([["close", { retry: false, status: 401, error: "not signed in" }]]));
+});
+
+test("close() closes the socket in the app, and the page hears nothing after", async () => {
+  const { native, emit, invoked, tick } = app();
+  const { ws, heard } = socket(native);
+  const { id } = invoked.find((i) => i.cmd === "hub_socket_open").args;
+  emit("hub:socket", { id, kind: "open" });
+  ws.close();
+  ws.close();
+  await tick();
+  assert.equal(invoked.filter((i) => i.cmd === "hub_socket_close").length, 1);
+  assert.equal(JSON.stringify(invoked.at(-1)), JSON.stringify({ cmd: "hub_socket_close", args: { id } }));
+  emit("hub:socket", { id, kind: "message", data: "late" });
+  emit("hub:socket", { id, kind: "close", retry: true });
+  assert.equal(heard.length, 1);
+});
+
+test("a socket the app refuses to open is closed for good", async () => {
+  const { native, tick } = app({ refuse: ["hub_socket_open"] });
+  const { heard } = socket(native, "/api/v1/me");
+  await tick();
+  assert.equal(JSON.stringify(heard), JSON.stringify([["close", { retry: false, error: "the app refused the socket" }]]));
+});
+
 test("the page's <html> says it is in the app on its platform, and in full screen while the window is", () => {
   const { emit, classes } = app();
   assert.deepEqual([...classes], ["spanwire-native", "macos"]);
@@ -172,7 +244,7 @@ test("on the iPhone the page sees only the hub: no stations, no doors, no window
     invoked.map((i) => i.cmd),
     ["hub_signed_in"],
   );
-  assert.deepEqual(Object.keys(listeners).sort(), ["hub:signed-in", "hub:stream", "phone:text-size"]);
+  assert.deepEqual(Object.keys(listeners).sort(), ["hub:signed-in", "hub:socket", "hub:stream", "phone:text-size"]);
   assert.equal(native.hub.signedIn, true);
 });
 
