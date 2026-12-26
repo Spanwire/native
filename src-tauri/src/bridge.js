@@ -11,7 +11,9 @@
 //   - signIn(): sign-in in the system browser (on the iPhone its sign-in sheet), resolving once the app has its tokens; signOut().
 //   - push.apple.on(lang), push.apple.off(): only in an iPhone build with notifications through Apple (the apple-push
 //     feature): asks the person, registers with Apple and gives the hub the device token (resolving with it), or takes
-//     it back. Without them there is no push.
+//     it back. Without them there is no push. In that build a tapped notification opens its path (push.rs) in the
+//     page: "spanwire:open" on window first (cancelable, detail: { path }), which the page may handle with its own
+//     router and cancel; else the bridge moves the page's history there and tells the router with a "popstate".
 //   - request(method, path, body): a call to the hub's /api/v1, resolving with { status, body }, as fetch would. Signed
 //     out (no token, or the hub no longer takes it) it resolves with { status: 401, body: { error: "not signed in" } };
 //     it rejects only when the hub can't be reached.
@@ -127,6 +129,19 @@
       }),
     });
   }
+  // The path of a tapped notification, from the app, which keeps it until the page is there: at start (the tap that
+  // started the app) and when the app says there is one. Only the page's own paths, as the app checked.
+  function openPath(path) {
+    if (typeof path !== "string" || !path.startsWith("/") || path.startsWith("//")) {
+      return;
+    }
+    const asked = new CustomEvent("spanwire:open", { detail: { path }, cancelable: true });
+    if (window.dispatchEvent(asked)) {
+      window.history.pushState(null, "", path);
+      window.dispatchEvent(new PopStateEvent("popstate", { state: null }));
+    }
+  }
+  const openTapped = () => invoke("push_opened").then(openPath, () => {});
   // The hub's sockets by their id, each with the page's `on`; a closed one is gone, so a late message finds nothing.
   const sockets = new Map();
   const socketEvent = ({ payload }) => {
@@ -206,6 +221,10 @@
     listen("door:acp", (e) => window.dispatchEvent(new CustomEvent("spanwire:acp", { detail: e.payload })));
     listen("window:fullscreen", (e) => document.documentElement.classList.toggle("fullscreen", e.payload === true));
     invoke("door_stations").then(setStations, () => {});
+  }
+  if (push) {
+    listen("push:opened", openTapped);
+    openTapped();
   }
   if (platform === "ios") {
     setTextSize(textSize);

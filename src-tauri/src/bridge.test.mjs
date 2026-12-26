@@ -8,7 +8,7 @@ const bridge = readFileSync(new URL("./bridge.js", import.meta.url), "utf8");
 
 /** The bridge in a window of its own, told its platform as lib.rs tells it, with the commands it invoked and a way to
  * send it the app's events. */
-function app({ refuse = [], platform = "macos", textSize = 1, applePush = "off" } = {}) {
+function app({ refuse = [], platform = "macos", textSize = 1, applePush = "off", opened = [] } = {}) {
   const invoked = [];
   const listeners = {};
   const callbacks = [];
@@ -20,6 +20,9 @@ function app({ refuse = [], platform = "macos", textSize = 1, applePush = "off" 
   };
   const style = new Map();
   const window = new EventTarget();
+  const visited = [];
+  window.history = { pushState: (_state, _title, path) => visited.push(path) };
+  class PopStateEvent extends Event {}
   const context = {
     window,
     navigator: { userAgent: "Macintosh" },
@@ -29,6 +32,7 @@ function app({ refuse = [], platform = "macos", textSize = 1, applePush = "off" 
     Event,
     MessageEvent,
     CustomEvent,
+    PopStateEvent,
     setTimeout: (f) => timers.push(f),
   };
   window.__TAURI_INTERNALS__ = {
@@ -37,6 +41,7 @@ function app({ refuse = [], platform = "macos", textSize = 1, applePush = "off" 
       if (cmd === "plugin:event|listen") listeners[args.event] = callbacks[args.handler];
       else invoked.push({ cmd, args });
       if (refuse.includes(cmd)) throw new Error(`the app refused ${cmd}`);
+      if (cmd === "push_opened") return opened.shift() ?? null;
       return cmd === "door_stations" ? {} : cmd === "hub_signed_in" ? true : undefined;
     },
   };
@@ -48,9 +53,9 @@ function app({ refuse = [], platform = "macos", textSize = 1, applePush = "off" 
     context,
   );
   const emit = (event, payload) => listeners[event]({ payload });
-  const opened = () => invoked.filter((i) => i.cmd === "hub_stream_open").map((i) => i.args);
+  const streamsOpened = () => invoked.filter((i) => i.cmd === "hub_stream_open").map((i) => i.args);
   const tick = () => new Promise((r) => setImmediate(r));
-  return { native: window.spanwireNative, invoked, emit, opened, timers, tick, classes, listeners, style };
+  return { native: window.spanwireNative, window, visited, invoked, emit, opened: streamsOpened, timers, tick, classes, listeners, style };
 }
 
 /** Follows a stream as client/hub.ts does, with what it got and the states it went through. */
@@ -273,6 +278,54 @@ test("notifications through Apple only in an iPhone build with them", async () =
   await native.hub.push.apple.off();
   assert.equal(
     JSON.stringify(invoked.filter((i) => i.cmd.startsWith("push_"))),
-    JSON.stringify([{ cmd: "push_apple_on", args: { lang: "de" } }, { cmd: "push_apple_off" }]),
+    JSON.stringify([{ cmd: "push_opened" }, { cmd: "push_apple_on", args: { lang: "de" } }, { cmd: "push_apple_off" }]),
   );
+});
+
+test("the notification that started the app opens its path, and so does each tap later", async () => {
+  const { window, visited, emit, tick } = app({
+    platform: "ios",
+    applePush: "on",
+    opened: ["/sessions/studio/abc", "/account"],
+  });
+  let popped = 0;
+  window.addEventListener("popstate", () => popped++);
+  await tick();
+  assert.deepEqual(visited, ["/sessions/studio/abc"]);
+  emit("push:opened", null);
+  await tick();
+  assert.deepEqual(visited, ["/sessions/studio/abc", "/account"]);
+  assert.equal(popped, 2);
+  emit("push:opened", null);
+  await tick();
+  assert.equal(visited.length, 2, "nothing more was tapped");
+});
+
+test("the page may open a tapped path with its own router", async () => {
+  const { window, visited, tick } = app({ platform: "ios", applePush: "on", opened: ["/account"] });
+  const asked = [];
+  // Listening before the bridge asks the app: the app answers asynchronously.
+  window.addEventListener("spanwire:open", (e) => {
+    asked.push(e.detail.path);
+    e.preventDefault();
+  });
+  await tick();
+  assert.deepEqual(asked, ["/account"]);
+  assert.deepEqual(visited, []);
+});
+
+test("a tapped path that is not the page's own is not opened", async () => {
+  const { visited, tick } = app({ platform: "ios", applePush: "on", opened: ["//evil.example/x"] });
+  await tick();
+  assert.deepEqual(visited, []);
+});
+
+test("without notifications through Apple nothing asks for a tapped path", async () => {
+  const { invoked, listeners, tick } = app({ platform: "ios" });
+  await tick();
+  assert.equal(
+    invoked.some((i) => i.cmd === "push_opened"),
+    false,
+  );
+  assert.equal(listeners["push:opened"], undefined);
 });

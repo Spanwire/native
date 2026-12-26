@@ -127,6 +127,86 @@ final class AppTests: XCTestCase {
         shot("14-answered-after-the-restart")
     }
 
+    /// A swipe from the left edge: the side bar, the way to the other pages on a phone.
+    func openSideBar(_ app: XCUIApplication) {
+        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.0, dy: 0.5))
+        edge.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5)))
+        XCTAssertTrue(app.buttons["Close the side bar"].waitForExistence(timeout: 10))
+    }
+
+    /// SPANWIRE_PAGES: the composer's image button, Tasks and Workspaces.
+    func otherPages(_ app: XCUIApplication) {
+        // The composer's + opens mode and model; images have a button of their own, for an agent that takes them.
+        app.descendants(matching: .any)["Mode and model"].firstMatch.tap()
+        sleep(1)
+        shot("15-composer-menu")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
+        sleep(1)
+        let image = labelled(app, containing: "Add images")
+        if !image.waitForExistence(timeout: 10), let dir = env["SPANWIRE_SCREENSHOTS"] {
+            try? app.debugDescription.write(toFile: dir + "/tree.txt", atomically: true, encoding: .utf8)
+        }
+        XCTAssertTrue(image.exists, "no image button in the composer")
+        image.tap()
+        sleep(2)
+        shot("15-image-picker")
+        for cancel in [app.buttons["Cancel"], XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Cancel"]] where cancel.exists {
+            cancel.tap()
+        }
+        if app.buttons["Close"].exists { app.buttons["Close"].tap() }
+        sleep(1)
+        for (page, name) in [("Tasks", "16-tasks"), ("Workspaces", "17-workspaces")] {
+            openSideBar(app)
+            app.links[page].firstMatch.tap()
+            sleep(3)
+            shot(name)
+        }
+    }
+
+    /// The springboard's banner of the notification `xcrun simctl push` sent (scripts/ios-simulator.sh, SPANWIRE_PUSH).
+    func banner() -> XCUIElement {
+        XCUIApplication(bundleIdentifier: "com.apple.springboard").descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS 'A session needs you'")).firstMatch
+    }
+
+    /// SPANWIRE_PUSH: notifications through Apple were turned on before (the app's memory, written by the script), so the next
+    /// start asks to allow them and sends the token again (which fails in the simulator, without the entitlement).
+    /// Then a notification while the app is open, tapped: the app opens its path, /tasks. Then the app closed, a
+    /// notification tapped: it starts the app at its path, /workspaces.
+    func notifications(_ app: XCUIApplication) throws {
+        // The script writes the app's memory into its data folder, which only the Mac can find.
+        shot("18-before-a-start-with-push-on")
+        let written = URL(fileURLWithPath: env["SPANWIRE_SCREENSHOTS"]!).appendingPathComponent("push-on")
+        for _ in 0..<30 where !FileManager.default.fileExists(atPath: written.path) { sleep(1) }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: written.path), "the script didn't turn push on")
+        app.terminate()
+        app.launch()
+        // iOS asks once; a simulator that was asked before keeps the answer.
+        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"]
+        if allow.waitForExistence(timeout: 10) {
+            shot("19-asked-to-allow")
+            allow.tap()
+        }
+        XCTAssertTrue(app.buttons["Open the side bar"].waitForExistence(timeout: 30))
+        sleep(2)
+
+        shot("20-before-the-first-notification") // the script sends one now, to /tasks
+        XCTAssertTrue(banner().waitForExistence(timeout: 30), "no notification while the app is open")
+        shot("21-notification-while-open")
+        banner().tap()
+        sleep(3)
+        shot("22-tapped-opens-tasks")
+
+        app.terminate()
+        sleep(2)
+        shot("23-app-closed") // the script sends one now, to /workspaces
+        XCTAssertTrue(banner().waitForExistence(timeout: 30), "no notification with the app closed")
+        banner().tap()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30))
+        sleep(6)
+        shot("24-tap-started-the-app-at-workspaces")
+    }
+
     func testSignInAnswerAndSignOut() throws {
         let app = XCUIApplication()
         app.launchEnvironment["SPANWIRE_HUB_URL"] = env["SPANWIRE_HUB_URL"] ?? "http://localhost:3300"
@@ -186,13 +266,13 @@ final class AppTests: XCTestCase {
         sleep(1)
         shot("08-message-sent")
 
+        if env["SPANWIRE_PAGES", default: ""] != "" { otherPages(app) }
+        if env["SPANWIRE_PUSH", default: ""] != "" { try notifications(app) }
         if env["SPANWIRE_RECONNECT", default: ""] != "" { try reconnects(app) }
         if env["SPANWIRE_STAY_SIGNED_IN", default: ""] != "" { return }
 
         // A swipe from the left edge opens the side bar, the way back to the conversations on a phone.
-        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.0, dy: 0.5))
-        edge.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5)))
-        XCTAssertTrue(app.buttons["Close the side bar"].waitForExistence(timeout: 10))
+        openSideBar(app)
         sleep(6) // until the "Sent." notice over the account menu has gone
         shot("09-swiped-to-side-bar")
 
