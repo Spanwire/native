@@ -17,6 +17,9 @@
 //     parsed; state("live" | "connecting" | "lost") says how the connection goes, as the web UI's client/hub.ts reads
 //     an EventSource. A lost connection is tried again with the last event's id; a refusal (not signed in, not
 //     found) ends it for good.
+//   - socket(path, on): the hub's ACP WebSocket (path "/api/live/acp" only, the hub's live.md), opened by the app with its
+//     token, returning { send(text), close() }. on("open"), on("message", text) for each of the hub's messages, then
+//     on("close", { code, reason, retry, status, error }) once, unless the page closed it; retry says whether a new one may help.
 // - <html class="spanwire-native macos|windows|linux|ios">, for the web UI's own look inside the app, with "fullscreen" while
 //   the window is in full screen (macOS hides its window buttons there).
 // - On the iPhone, --spanwire-text-size on <html>: the text size the person chose in Settings as a share of the default
@@ -109,6 +112,23 @@
       }
     }
   }
+  // The hub's sockets by their id, each with the page's `on`; a closed one is gone, so a late message finds nothing.
+  const sockets = new Map();
+  const socketEvent = ({ payload }) => {
+    const { id, kind, data, ...end } = payload;
+    const on = sockets.get(id);
+    if (!on) {
+      return;
+    }
+    if (kind === "close") {
+      sockets.delete(id);
+      on("close", end);
+    } else if (kind === "message") {
+      on(kind, data);
+    } else {
+      on(kind);
+    }
+  };
   const hub = Object.freeze({
     get signedIn() {
       return signedIn;
@@ -122,6 +142,26 @@
       source.onerror = () => state(source.readyState === HubStream.CLOSED ? "lost" : "connecting");
       for (const event of events) source.addEventListener(event, (e) => on(event, parse(e.data)));
       return () => source.close();
+    },
+    socket(path, on) {
+      const id = crypto.randomUUID();
+      sockets.set(id, on);
+      const opened = invoke("hub_socket_open", { id, path });
+      opened.catch(() => {
+        if (sockets.delete(id)) {
+          on("close", { retry: false, error: "the app refused the socket" });
+        }
+      });
+      return Object.freeze({
+        send(text) {
+          return opened.then(() => invoke("hub_socket_send", { id, text }));
+        },
+        close() {
+          if (sockets.delete(id)) {
+            opened.then(() => invoke("hub_socket_close", { id })).catch(() => {});
+          }
+        },
+      });
     },
   });
   const native = { hub, platform };
@@ -143,6 +183,7 @@
   document.documentElement.classList.add("spanwire-native", platform);
   listen("hub:signed-in", (e) => setSignedIn(e.payload));
   listen("hub:stream", (e) => streams.get(e.payload.id)?.got(e.payload));
+  listen("hub:socket", socketEvent);
   if (computer) {
     listen("door:stations", (e) => setStations(e.payload));
     listen("door:acp", (e) => window.dispatchEvent(new CustomEvent("spanwire:acp", { detail: e.payload })));

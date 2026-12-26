@@ -12,11 +12,17 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
+use tungstenite::client::IntoClientRequest;
+use tungstenite::handshake::HandshakeError;
+use tungstenite::protocol::frame::coding::CloseCode;
+use tungstenite::protocol::CloseFrame;
+use tungstenite::{Message, WebSocket};
 use url::Url;
 
 /// The hub the app uses unless `SPANWIRE_HUB_URL` names another (a development or test hub).
@@ -24,6 +30,22 @@ pub const DEFAULT_HUB: &str = "https://app.spanwire.app";
 
 /// How long sign-in waits for the browser to come back.
 const SIGN_IN_WITHIN: Duration = Duration::from_secs(300);
+
+/// The hub's ACP endpoint (its `live.md`, ADR 0078 and 0079 in Spanwire/spanwire): the one path the app opens a
+/// WebSocket to for the page.
+pub const ACP_PATH: &str = "/api/live/acp";
+
+/// The subprotocol the hub's ACP WebSocket speaks.
+const ACP_PROTOCOL: &str = "acp";
+
+/// How long a socket's thread waits for the hub before it looks again for what the page sends.
+const SOCKET_POLL: Duration = Duration::from_millis(25);
+
+/// A socket the hub has said nothing on for this long is pinged; after three times as long it is lost.
+const SOCKET_QUIET: Duration = Duration::from_secs(30);
+
+/// How long connecting, the upgrade and each write may take, and how long a closed socket waits for the hub's close.
+const SOCKET_WITHIN: Duration = Duration::from_secs(30);
 
 /// Where the app keeps its client and its tokens: the keychain, a map in the tests.
 pub trait Vault: Send + Sync {
@@ -427,14 +449,25 @@ impl Hub {
         &self,
         send: impl Fn(&str) -> Result<reqwest::blocking::Response, String>,
     ) -> Result<reqwest::blocking::Response, String> {
+        self.authorized_by(send, |res| {
+            res.status() == reqwest::StatusCode::UNAUTHORIZED
+        })
+    }
+
+    /// `authorized` for any kind of answer, with `refused` saying which answers are the hub's 401.
+    fn authorized_by<T>(
+        &self,
+        send: impl Fn(&str) -> Result<T, String>,
+        refused: impl Fn(&T) -> bool,
+    ) -> Result<T, String> {
         let tokens = self.load::<Tokens>("tokens").ok_or("not signed in")?;
         let res = send(&tokens.access)?;
-        if res.status() != reqwest::StatusCode::UNAUTHORIZED {
+        if !refused(&res) {
             return Ok(res);
         }
         let fresh = self.refresh(&tokens)?;
         let res = send(&fresh.access)?;
-        if res.status() == reqwest::StatusCode::UNAUTHORIZED {
+        if refused(&res) {
             self.sign_out();
             return Err("not signed in".into());
         }
@@ -556,6 +589,62 @@ impl Hub {
         }
     }
 
+    /// Opens the hub's ACP WebSocket (`path` is `/api/live/acp`, nothing else) with the app's token on the upgrade,
+    /// which the hub takes there instead of a ticket, and relays it until either side closes it: `on` gets `Open`, then
+    /// each of the hub's messages; `outgoing` brings what the page sends, and `Close` (or its sender dropped) closes the
+    /// socket. An expired token is refreshed once; a token the hub refuses signs the person out. Opening a new socket
+    /// is the caller's.
+    pub fn socket(
+        &self,
+        path: &str,
+        outgoing: &Receiver<Outgoing>,
+        mut on: impl FnMut(Socket),
+    ) -> SocketEnd {
+        if !self.exactly(path, ACP_PATH) {
+            return SocketEnd::Refused {
+                status: None,
+                error: format!("the app opens a socket only to {ACP_PATH}, not {path}"),
+            };
+        }
+        let Some(url) = ws_url(&self.url(path)) else {
+            return SocketEnd::Refused {
+                status: None,
+                error: format!("no socket to {}", self.base),
+            };
+        };
+        let res = self.authorized_by(
+            |token| upgrade(&url, token),
+            |up| matches!(up, Upgrade::Refused(401)),
+        );
+        let ws = match res {
+            Ok(Upgrade::Open(ws)) => ws,
+            // The hub can't check the token right now (starting, its database away): trying again helps.
+            Ok(Upgrade::Refused(503)) => {
+                return SocketEnd::Lost("the hub can't check the sign-in right now".into())
+            }
+            Ok(Upgrade::Refused(status)) => {
+                return SocketEnd::Refused {
+                    status: Some(status),
+                    error: format!("the hub refused the socket ({status})"),
+                }
+            }
+            Err(e) if e == "not signed in" => {
+                return SocketEnd::Refused {
+                    status: Some(401),
+                    error: e,
+                }
+            }
+            Err(e) => return SocketEnd::Lost(e),
+        };
+        on(Socket::Open);
+        relay(*ws, outgoing, on)
+    }
+
+    /// Whether `path` is exactly `exact`, a path of this hub: no query, no fragment, no dot segment, no other origin.
+    fn exactly(&self, path: &str, exact: &str) -> bool {
+        path == exact && self.under(path, exact)
+    }
+
     fn refresh(&self, tokens: &Tokens) -> Result<Tokens, String> {
         let client = self.load::<Client>("client");
         let (Some(refresh), Some(client)) = (&tokens.refresh, client) else {
@@ -607,6 +696,196 @@ pub enum StreamEnd {
     Lost(String),
     /// The hub won't give this stream (not signed in, not found, not a stream): trying again won't help.
     Refused { status: Option<u16>, error: String },
+}
+
+/// What the page sends on a socket.
+#[derive(Debug, PartialEq)]
+pub enum Outgoing {
+    /// One text message.
+    Text(String),
+    /// The page closes the socket.
+    Close,
+}
+
+/// What a socket gives while it runs.
+#[derive(Debug, PartialEq)]
+pub enum Socket {
+    /// The hub took the upgrade.
+    Open,
+    /// One of the hub's messages.
+    Message(String),
+}
+
+/// Why a socket ended.
+#[derive(Debug, PartialEq)]
+pub enum SocketEnd {
+    /// The page closed it.
+    Stopped,
+    /// The hub closed it, with its close frame's code and reason, if it gave one.
+    Closed { code: Option<u16>, reason: String },
+    /// The connection broke, or the hub couldn't take it right now: worth opening a new one.
+    Lost(String),
+    /// The hub, or the app, won't open this socket (not signed in, not allowed): opening a new one won't help.
+    Refused { status: Option<u16>, error: String },
+}
+
+/// The hub's answer to a socket's upgrade.
+enum Upgrade {
+    Open(Box<WebSocket<tungstenite::stream::MaybeTlsStream<TcpStream>>>),
+    /// The hub answered with this status instead.
+    Refused(u16),
+}
+
+/// The socket's address for an `http(s)` address of the hub: `ws(s)`.
+fn ws_url(http: &str) -> Option<Url> {
+    let mut url = Url::parse(http).ok()?;
+    let scheme = match url.scheme() {
+        "https" => "wss",
+        "http" => "ws",
+        _ => return None,
+    };
+    url.set_scheme(scheme).ok()?;
+    Some(url)
+}
+
+/// Asks the hub to upgrade to its ACP WebSocket with `token`, offering the `acp` subprotocol. TLS (for `wss`) is
+/// native TLS, which checks certificates against the system's trust store, as reqwest's does (conventions: HTTPS
+/// clients).
+fn upgrade(url: &Url, token: &str) -> Result<Upgrade, String> {
+    let unreachable = |e: &dyn std::fmt::Display| format!("the hub can't be reached: {e}");
+    let mut req = url
+        .as_str()
+        .into_client_request()
+        .map_err(|e| unreachable(&e))?;
+    let headers = req.headers_mut();
+    headers.insert(
+        "Authorization",
+        format!("Bearer {token}")
+            .parse()
+            .map_err(|_| "the token can't be sent".to_string())?,
+    );
+    headers.insert(
+        "Sec-WebSocket-Protocol",
+        tungstenite::http::HeaderValue::from_static(ACP_PROTOCOL),
+    );
+    let host = url.host_str().unwrap_or_default();
+    let port = url.port_or_known_default().unwrap_or_default();
+    let addrs = (host, port)
+        .to_socket_addrs()
+        .map_err(|e| unreachable(&e))?;
+    let mut last = None;
+    let tcp = addrs
+        .into_iter()
+        .find_map(|a| {
+            TcpStream::connect_timeout(&a, SOCKET_WITHIN)
+                .map_err(|e| last = Some(e))
+                .ok()
+        })
+        .ok_or_else(|| match last {
+            Some(e) => unreachable(&e),
+            None => unreachable(&"no address"),
+        })?;
+    let poll = tcp.try_clone().map_err(|e| unreachable(&e))?;
+    tcp.set_read_timeout(Some(SOCKET_WITHIN))
+        .and_then(|_| tcp.set_write_timeout(Some(SOCKET_WITHIN)))
+        .and_then(|_| tcp.set_nodelay(true))
+        .map_err(|e| unreachable(&e))?;
+    match tungstenite::client_tls_with_config(req, tcp, None, None) {
+        Ok((ws, _)) => {
+            // Short reads from here on, so the thread looks for the page's messages between the hub's.
+            poll.set_read_timeout(Some(SOCKET_POLL))
+                .map_err(|e| unreachable(&e))?;
+            Ok(Upgrade::Open(Box::new(ws)))
+        }
+        Err(HandshakeError::Failure(tungstenite::Error::Http(res))) => {
+            Ok(Upgrade::Refused(res.status().as_u16()))
+        }
+        Err(e) => Err(unreachable(&e)),
+    }
+}
+
+/// Whether a socket's error only says that nothing came within its short read timeout.
+fn idle(e: &tungstenite::Error) -> bool {
+    matches!(e, tungstenite::Error::Io(io) if matches!(io.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut))
+}
+
+/// Relays an open socket: the hub's messages to `on`, the page's from `outgoing`, until one side closes it. A hub that
+/// says nothing for a while is pinged, and one that doesn't answer is lost.
+fn relay<S: Read + Write>(
+    mut ws: WebSocket<S>,
+    outgoing: &Receiver<Outgoing>,
+    mut on: impl FnMut(Socket),
+) -> SocketEnd {
+    let mut heard = Instant::now();
+    let mut pinged = Instant::now();
+    loop {
+        loop {
+            match outgoing.try_recv() {
+                Ok(Outgoing::Text(text)) => match ws.send(Message::text(text)) {
+                    // Sent once the hub takes it: the next read writes what is left.
+                    Err(e) if idle(&e) => {}
+                    Err(e) => return SocketEnd::Lost(format!("the socket broke off: {e}")),
+                    Ok(()) => {}
+                },
+                Ok(Outgoing::Close) | Err(TryRecvError::Disconnected) => return close(ws),
+                Err(TryRecvError::Empty) => break,
+            }
+        }
+        match ws.read() {
+            Ok(Message::Text(text)) => {
+                heard = Instant::now();
+                on(Socket::Message(text.to_string()));
+            }
+            Ok(Message::Binary(bytes)) => {
+                heard = Instant::now();
+                if let Ok(text) = String::from_utf8(bytes.to_vec()) {
+                    on(Socket::Message(text));
+                }
+            }
+            Ok(Message::Close(frame)) => {
+                // The answering close goes out with this flush.
+                let _ = ws.flush();
+                return SocketEnd::Closed {
+                    code: frame.as_ref().map(|f| u16::from(f.code)),
+                    reason: frame.map(|f| f.reason.to_string()).unwrap_or_default(),
+                };
+            }
+            Ok(_) => heard = Instant::now(),
+            Err(e) if idle(&e) => {
+                if heard.elapsed() > SOCKET_QUIET * 3 {
+                    return SocketEnd::Lost("the hub stopped answering".into());
+                }
+                if heard.elapsed() > SOCKET_QUIET && pinged.elapsed() > SOCKET_QUIET {
+                    pinged = Instant::now();
+                    let _ = ws.send(Message::Ping(Default::default()));
+                }
+            }
+            Err(tungstenite::Error::ConnectionClosed) => {
+                return SocketEnd::Closed {
+                    code: None,
+                    reason: String::new(),
+                }
+            }
+            Err(e) => return SocketEnd::Lost(format!("the socket broke off: {e}")),
+        }
+    }
+}
+
+/// Closes a socket for the page, and waits a moment for the hub's close.
+fn close<S: Read + Write>(mut ws: WebSocket<S>) -> SocketEnd {
+    let _ = ws.close(Some(CloseFrame {
+        code: CloseCode::Normal,
+        reason: "".into(),
+    }));
+    let until = Instant::now() + SOCKET_WITHIN;
+    while Instant::now() < until {
+        match ws.read() {
+            Err(e) if idle(&e) => {}
+            Err(_) => break,
+            Ok(_) => {}
+        }
+    }
+    SocketEnd::Stopped
 }
 
 /// The event-stream format's parser (the HTML standard's "server-sent events"), line by line.
@@ -765,6 +1044,14 @@ mod tests {
         valid: String,
         /// Whether a refresh is answered with a new token.
         refreshes: bool,
+        /// Each upgrade to the ACP socket: the subprotocols it offered.
+        sockets: Vec<String>,
+        /// What the page sent on the socket.
+        socket_got: Vec<String>,
+        /// The close codes the app sent on the socket.
+        socket_closes: Vec<Option<u16>>,
+        /// The status the socket's upgrade is refused with though the token is valid (403 read-only, 503 unavailable).
+        socket_refuses: Option<u16>,
     }
 
     /// A hub with the endpoints the app uses, as Better Auth answers them in the contract tests' hub.
@@ -782,7 +1069,10 @@ mod tests {
                 let url = Url::parse(&format!("http://hub{}", req.url())).unwrap();
                 let query: HashMap<String, String> = url.query_pairs().into_owned().collect();
                 let mut body = String::new();
-                req.as_reader().read_to_string(&mut body).unwrap();
+                // An upgrade's body is the socket that follows: it isn't read here.
+                if url.path() != ACP_PATH {
+                    req.as_reader().read_to_string(&mut body).unwrap();
+                }
                 let form: HashMap<String, String> = url::form_urlencoded::parse(body.as_bytes())
                     .into_owned()
                     .collect();
@@ -816,6 +1106,43 @@ mod tests {
                                 json!({ "access_token": seen.valid, "refresh_token": format!("refresh-{n}") }),
                             )
                         }
+                    }
+                    ACP_PATH => {
+                        let header = |name: &'static str| {
+                            req.headers()
+                                .iter()
+                                .find(|h| h.field.equiv(name))
+                                .map(|h| h.value.to_string())
+                        };
+                        seen.sockets
+                            .push(header("Sec-WebSocket-Protocol").unwrap_or_default());
+                        let refused =
+                            if header("Authorization") != Some(format!("Bearer {}", seen.valid)) {
+                                Some(401)
+                            } else {
+                                seen.socket_refuses
+                            };
+                        drop(seen);
+                        if let Some(status) = refused {
+                            let _ = req.respond(tiny_http::Response::empty(status));
+                            continue;
+                        }
+                        let accept = tungstenite::handshake::derive_accept_key(
+                            header("Sec-WebSocket-Key").unwrap().as_bytes(),
+                        );
+                        let res = tiny_http::Response::empty(101)
+                            .with_header(
+                                tiny_http::Header::from_bytes("Sec-WebSocket-Accept", accept)
+                                    .unwrap(),
+                            )
+                            .with_header(
+                                tiny_http::Header::from_bytes("Sec-WebSocket-Protocol", "acp")
+                                    .unwrap(),
+                            );
+                        let stream = req.upgrade("websocket", res);
+                        let s = s.clone();
+                        std::thread::spawn(move || acp(stream, s));
+                        continue;
                     }
                     path if path.starts_with("/api/live/") => {
                         let header = |name: &'static str| {
@@ -875,6 +1202,228 @@ mod tests {
             }
         });
         (base, seen)
+    }
+
+    /// The hub's end of the ACP socket: answers each message with "echo <message>", and closes the socket itself
+    /// (1001, "bye") when the page says "bye".
+    fn acp(stream: Box<dyn tiny_http::ReadWrite + Send>, seen: Arc<Mutex<Seen>>) {
+        let mut ws = WebSocket::from_raw_socket(stream, tungstenite::protocol::Role::Server, None);
+        loop {
+            match ws.read() {
+                Ok(Message::Text(t)) if t.as_str() == "bye" => {
+                    let _ = ws.close(Some(CloseFrame {
+                        code: CloseCode::Away,
+                        reason: "bye".into(),
+                    }));
+                }
+                Ok(Message::Text(t)) => {
+                    seen.lock().unwrap().socket_got.push(t.to_string());
+                    let _ = ws.send(Message::text(format!("echo {t}")));
+                }
+                Ok(Message::Close(frame)) => seen
+                    .lock()
+                    .unwrap()
+                    .socket_closes
+                    .push(frame.map(|f| u16::from(f.code))),
+                Ok(_) => {}
+                Err(_) => return,
+            }
+        }
+    }
+
+    /// Opens the ACP socket on a thread of its own, as the app does: what the page sends goes into the returned
+    /// sender; what the socket gives, then how it ended, come out of the receiver.
+    fn open_socket(
+        hub: &Hub,
+        path: &str,
+    ) -> (
+        std::sync::mpsc::Sender<Outgoing>,
+        std::sync::mpsc::Receiver<Result<Socket, SocketEnd>>,
+    ) {
+        let (send, outgoing) = std::sync::mpsc::channel();
+        let (tell, got) = std::sync::mpsc::channel();
+        let hub = hub.clone();
+        let path = path.to_string();
+        std::thread::spawn(move || {
+            let end = hub.socket(&path, &outgoing, |s| tell.send(Ok(s)).unwrap());
+            let _ = tell.send(Err(end));
+        });
+        (send, got)
+    }
+
+    fn next<T>(got: &std::sync::mpsc::Receiver<T>) -> T {
+        got.recv_timeout(Duration::from_secs(10)).unwrap()
+    }
+
+    #[test]
+    fn the_acp_socket_relays_messages_both_ways_and_the_page_closes_it() {
+        let (base, seen) = fake_hub();
+        let (hub, _, _) = hub(&base);
+        hub.sign_in().unwrap();
+        let (send, got) = open_socket(&hub, ACP_PATH);
+        // Sent before the hub took the upgrade: it goes out once the socket is open.
+        send.send(Outgoing::Text("hello".into())).unwrap();
+        assert_eq!(next(&got), Ok(Socket::Open));
+        assert_eq!(next(&got), Ok(Socket::Message("echo hello".into())));
+        send.send(Outgoing::Text(r#"{"jsonrpc":"2.0"}"#.into()))
+            .unwrap();
+        assert_eq!(
+            next(&got),
+            Ok(Socket::Message(r#"echo {"jsonrpc":"2.0"}"#.into()))
+        );
+        send.send(Outgoing::Close).unwrap();
+        assert_eq!(next(&got), Err(SocketEnd::Stopped));
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.sockets, vec!["acp"]);
+        assert_eq!(seen.socket_got, vec!["hello", r#"{"jsonrpc":"2.0"}"#]);
+        assert_eq!(seen.socket_closes, vec![Some(1000)]);
+    }
+
+    #[test]
+    fn the_hub_closing_the_socket_ends_it_with_its_code_and_reason() {
+        let (base, _) = fake_hub();
+        let (hub, _, _) = hub(&base);
+        hub.sign_in().unwrap();
+        let (send, got) = open_socket(&hub, ACP_PATH);
+        assert_eq!(next(&got), Ok(Socket::Open));
+        send.send(Outgoing::Text("bye".into())).unwrap();
+        assert_eq!(
+            next(&got),
+            Err(SocketEnd::Closed {
+                code: Some(1001),
+                reason: "bye".into()
+            })
+        );
+    }
+
+    #[test]
+    fn a_socket_the_page_lets_go_of_is_closed() {
+        let (base, seen) = fake_hub();
+        let (hub, _, _) = hub(&base);
+        hub.sign_in().unwrap();
+        let (send, got) = open_socket(&hub, ACP_PATH);
+        assert_eq!(next(&got), Ok(Socket::Open));
+        drop(send);
+        assert_eq!(next(&got), Err(SocketEnd::Stopped));
+        assert_eq!(seen.lock().unwrap().socket_closes, vec![Some(1000)]);
+    }
+
+    #[test]
+    fn the_socket_refreshes_an_expired_token_and_a_refused_one_signs_out() {
+        let (base, seen) = fake_hub();
+        let (hub, _, changes) = hub(&base);
+        hub.sign_in().unwrap();
+        seen.lock().unwrap().valid = "rotated-away".into();
+        let (_send, got) = open_socket(&hub, ACP_PATH);
+        assert_eq!(next(&got), Ok(Socket::Open));
+        assert_eq!(seen.lock().unwrap().sockets.len(), 2);
+        {
+            let mut s = seen.lock().unwrap();
+            s.valid = "revoked".into();
+            s.refreshes = false;
+        }
+        let (_send, got) = open_socket(&hub, ACP_PATH);
+        assert_eq!(
+            next(&got),
+            Err(SocketEnd::Refused {
+                status: Some(401),
+                error: "not signed in".into()
+            })
+        );
+        assert!(!hub.signed_in());
+        assert_eq!(*changes.lock().unwrap(), vec![true, false]);
+        // Tried once more after the refresh, not again and again; signed out, the hub isn't asked at all.
+        assert_eq!(seen.lock().unwrap().sockets.len(), 3);
+        let (_send, got) = open_socket(&hub, ACP_PATH);
+        assert!(matches!(
+            next(&got),
+            Err(SocketEnd::Refused {
+                status: Some(401),
+                ..
+            })
+        ));
+        assert_eq!(seen.lock().unwrap().sockets.len(), 3);
+    }
+
+    #[test]
+    fn a_read_only_token_is_refused_and_an_unavailable_hub_tried_again() {
+        let (base, seen) = fake_hub();
+        let (hub, _, changes) = hub(&base);
+        hub.sign_in().unwrap();
+        seen.lock().unwrap().socket_refuses = Some(403);
+        let (_send, got) = open_socket(&hub, ACP_PATH);
+        assert!(matches!(
+            next(&got),
+            Err(SocketEnd::Refused {
+                status: Some(403),
+                ..
+            })
+        ));
+        seen.lock().unwrap().socket_refuses = Some(503);
+        let (_send, got) = open_socket(&hub, ACP_PATH);
+        assert!(matches!(next(&got), Err(SocketEnd::Lost(_))));
+        assert!(hub.signed_in());
+        assert_eq!(*changes.lock().unwrap(), vec![true]);
+    }
+
+    #[test]
+    fn only_the_acp_socket_is_opened() {
+        let (base, seen) = fake_hub();
+        let (hub, _, _) = hub(&base);
+        hub.sign_in().unwrap();
+        for path in [
+            "/api/live/acp/ticket",
+            "/api/live/session",
+            "/api/v1/me",
+            "/api/live/acp?x=1",
+            "/api/live/acp#x",
+            "/api/live/acp/",
+            "/api/live/x/../acp",
+            "/api/live/%61cp",
+            "/api/live/acp/%2e%2e/acp",
+            "//evil.example/api/live/acp",
+            "https://evil.example/api/live/acp",
+            "api/live/acp",
+        ] {
+            let (_send, got) = open_socket(&hub, path);
+            assert!(
+                matches!(next(&got), Err(SocketEnd::Refused { status: None, .. })),
+                "{path}"
+            );
+        }
+        assert!(seen.lock().unwrap().sockets.is_empty());
+    }
+
+    #[test]
+    fn an_unreachable_hub_loses_the_socket() {
+        let port = TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let (hub, vault, _) = hub(&format!("http://127.0.0.1:{port}"));
+        vault
+            .set(&hub.key("tokens"), r#"{"access":"a","refresh":null}"#)
+            .unwrap();
+        let (_send, got) = open_socket(&hub, ACP_PATH);
+        assert!(
+            matches!(next(&got), Err(SocketEnd::Lost(ref e)) if e.starts_with("the hub can't be reached")),
+        );
+    }
+
+    #[test]
+    fn the_socket_goes_to_the_hubs_address_as_ws() {
+        assert_eq!(
+            ws_url("https://hub.example/api/live/acp").unwrap().as_str(),
+            "wss://hub.example/api/live/acp"
+        );
+        assert_eq!(
+            ws_url("http://127.0.0.1:4000/api/live/acp")
+                .unwrap()
+                .as_str(),
+            "ws://127.0.0.1:4000/api/live/acp"
+        );
+        assert!(ws_url("file:///api/live/acp").is_none());
     }
 
     /// `/api/live/session` as `live.md` describes it: comments, a named event, a numbered one in two data lines, a
