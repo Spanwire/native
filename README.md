@@ -9,7 +9,7 @@ Spanwire's apps: the web UI, bundled in a [Tauri](https://tauri.app) app, with t
 
 ## Building
 
-Needs Rust (`brew install rustup && rustup default stable`), Node and Xcode.
+Needs Rust (`brew install rustup && rustup default stable`), Node and Xcode. Homebrew keeps `cargo` out of the PATH: `export PATH="$(brew --prefix rustup)/bin:$PATH"`.
 
 ```sh
 npm ci
@@ -83,8 +83,8 @@ Once:
 
 1. Xcode → Settings → Apple Accounts → **+**, and sign in with your Apple ID.
 2. Your Team ID: in the same window select your team, or for the paid programme see [developer.apple.com/account](https://developer.apple.com/account) → Membership details. It is ten letters and digits; for a Personal Team, `defaults read com.apple.dt.Xcode IDEProvisioningTeamByIdentifier` shows it too.
-3. On the iPhone: Settings → Privacy & Security → **Developer Mode** on (it restarts). The switch appears once the iPhone has been connected to a Mac with Xcode.
-4. Connect the iPhone with a cable, unlock it, and tap **Trust** when it asks about this Mac.
+3. Connect the iPhone with a cable, unlock it, and tap **Trust** when it asks about this Mac.
+4. On the iPhone: Settings → Privacy & Security → **Developer Mode** on (it restarts). The switch appears once the iPhone is paired with a Mac with Xcode; if it doesn't, `xcrun devicectl list devices` shows the iPhone's identifier, `xcrun devicectl manage pair --device <identifier>` pairs it, and Settings has to be opened anew.
 
 Then, every time:
 

@@ -24,7 +24,7 @@ if [ -n "${SPANWIRE_APPLE_PUSH:-}" ]; then
   entitlements=spanwire_iOS/spanwire_iOS.push.entitlements
 fi
 
-# The phone's identifier: the one physical iPhone connected (simulators are listed too), or the one SPANWIRE_DEVICE names.
+# The phone's UDID, which xcodebuild and devicectl both take: the one physical iPhone connected (simulators are listed too), or the one SPANWIRE_DEVICE names.
 device() {
   local json
   json="$(mktemp)"
@@ -43,7 +43,7 @@ for d in devices:
     if wanted and wanted not in (props.get("name"), d.get("identifier"), hardware.get("udid")):
         continue
     if connection.get("pairingState") == "paired" and connection.get("tunnelState") != "unavailable":
-        phones.append(d["identifier"])
+        phones.append(hardware.get("udid") or d["identifier"])
 if len(phones) != 1:
     sys.exit(f"found {len(phones)} connected iPhones: connect one by cable (or set SPANWIRE_DEVICE), unlock it and trust this Mac")
 print(phones[0])
@@ -61,14 +61,13 @@ rust() {
   cp "$root/src-tauri/target/$target/release/libspanwire_lib.a" "$root/src-tauri/gen/apple/Externals/arm64/release/libapp.a"
 }
 
+# Builds for the one phone, not for any iPhone: Xcode registers a phone with the team only when the build names it.
 build() {
-  rust
   xcodebuild -quiet \
     -project "$root/src-tauri/gen/apple/spanwire.xcodeproj" \
     -scheme spanwire_iOS \
-    -sdk iphoneos \
+    -destination "id=$id" \
     -configuration release \
-    -arch arm64 \
     -derivedDataPath "$out/derived" \
     -allowProvisioningUpdates \
     -allowProvisioningDeviceRegistration \
@@ -78,11 +77,12 @@ build() {
     CODE_SIGN_IDENTITY="Apple Development" \
     SPANWIRE_RUST_BUILT=1 \
     build
-  echo "$out/derived/Build/Products/release-iphoneos/Spanwire.app"
 }
 
 id="$(device)"
-app="$(build | tail -1)"
+rust
+build
+app="$out/derived/Build/Products/release-iphoneos/Spanwire.app"
 xcrun devicectl device install app --device "$id" "$app"
 if [ -n "${1:-}" ]; then
   xcrun devicectl device process launch --device "$id" --terminate-existing \
