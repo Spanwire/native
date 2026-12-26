@@ -30,7 +30,17 @@ const station = (id, name, boundary, extra = {}) => ({
   machine: null,
   wake: { forTasks: false, state: null, askedAt: null, blocked: "online", message: null },
   cleanUp: null,
-  selfUpdate: { by: null, state: null, askedAt: null, givesUpAt: null, endedAt: null, from: null, message: null, output: null, blocked: "up_to_date" },
+  selfUpdate: {
+    by: null,
+    state: null,
+    askedAt: null,
+    givesUpAt: null,
+    endedAt: null,
+    from: null,
+    message: null,
+    output: null,
+    blocked: "up_to_date",
+  },
   ...extra,
 });
 const session = (id, name, state) => ({
