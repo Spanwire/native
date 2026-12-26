@@ -69,25 +69,33 @@ fn plain(e: keyring::Error) -> String {
         let mut source = std::error::Error::source(&e);
         while let Some(err) = source {
             if let Some(dbus_secret_service::Error::Dbus(dbus)) = err.downcast_ref() {
-                match dbus.name() {
-                    // No Secret Service answers on the bus, or no bus to ask on: either way nothing stores the tokens.
-                    Some("org.freedesktop.DBus.Error.ServiceUnknown")
-                    | Some("org.freedesktop.DBus.Error.NotSupported") => {
-                        return "no Secret Service is running, so the app can't keep its tokens"
-                            .to_string();
-                    }
-                    // DBUS_SESSION_BUS_ADDRESS points at a bus that isn't there.
-                    Some("org.freedesktop.DBus.Error.FileNotFound")
-                    | Some("org.freedesktop.DBus.Error.BadAddress") => {
-                        return "the session bus the app was pointed at isn't there".to_string();
-                    }
-                    _ => {}
+                if let Some(sentence) = dbus_sentence(dbus.name()) {
+                    return sentence.to_string();
                 }
             }
             source = err.source();
         }
     }
     e.to_string()
+}
+
+/// The app's own sentence for a dbus error name it names; `None` for the rest, which keep their own words.
+#[cfg(target_os = "linux")]
+#[cfg_attr(feature = "acceptance", allow(dead_code))]
+fn dbus_sentence(name: Option<&str>) -> Option<&'static str> {
+    match name {
+        // No Secret Service answers on the bus, or no bus to ask on: either way nothing stores the tokens.
+        Some("org.freedesktop.DBus.Error.ServiceUnknown")
+        | Some("org.freedesktop.DBus.Error.NotSupported") => {
+            Some("no Secret Service is running, so the app can't keep its tokens")
+        }
+        // DBUS_SESSION_BUS_ADDRESS points at a bus that isn't there.
+        Some("org.freedesktop.DBus.Error.FileNotFound")
+        | Some("org.freedesktop.DBus.Error.BadAddress") => {
+            Some("the session bus the app was pointed at isn't there")
+        }
+        _ => None,
+    }
 }
 
 #[cfg(not(target_os = "ios"))]
