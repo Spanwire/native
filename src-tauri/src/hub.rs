@@ -54,16 +54,47 @@ pub trait Vault: Send + Sync {
     fn delete(&self, key: &str);
 }
 
-/// The system's keychain (macOS Keychain, Windows Credential Manager, the iPhone's keychain), under the app's
-/// identifier.
+/// The system's keychain (macOS Keychain, Windows Credential Manager, Linux's Secret Service, the iPhone's keychain),
+/// under the app's identifier.
 #[cfg_attr(feature = "acceptance", allow(dead_code))]
 pub struct Keychain;
+
+/// The keychain's error as a plain sentence: on Linux, the Secret Service's dbus errors come in shapes the app can
+/// name ("no Secret Service is running"); anything else keeps its own words.
+#[cfg(not(target_os = "ios"))]
+#[cfg_attr(feature = "acceptance", allow(dead_code))]
+fn plain(e: keyring::Error) -> String {
+    #[cfg(target_os = "linux")]
+    {
+        let mut source = std::error::Error::source(&e);
+        while let Some(err) = source {
+            if let Some(dbus_secret_service::Error::Dbus(dbus)) = err.downcast_ref() {
+                match dbus.name() {
+                    // No Secret Service answers on the bus, or no bus to ask on: either way nothing stores the tokens.
+                    Some("org.freedesktop.DBus.Error.ServiceUnknown")
+                    | Some("org.freedesktop.DBus.Error.NotSupported") => {
+                        return "no Secret Service is running, so the app can't keep its tokens"
+                            .to_string();
+                    }
+                    // DBUS_SESSION_BUS_ADDRESS points at a bus that isn't there.
+                    Some("org.freedesktop.DBus.Error.FileNotFound")
+                    | Some("org.freedesktop.DBus.Error.BadAddress") => {
+                        return "the session bus the app was pointed at isn't there".to_string();
+                    }
+                    _ => {}
+                }
+            }
+            source = err.source();
+        }
+    }
+    e.to_string()
+}
 
 #[cfg(not(target_os = "ios"))]
 #[cfg_attr(feature = "acceptance", allow(dead_code))]
 impl Keychain {
     fn entry(key: &str) -> Result<keyring::Entry, String> {
-        keyring::Entry::new(SERVICE, key).map_err(|e| e.to_string())
+        keyring::Entry::new(SERVICE, key).map_err(plain)
     }
 }
 
@@ -77,9 +108,7 @@ impl Vault for Keychain {
         Self::entry(key).ok()?.get_password().ok()
     }
     fn set(&self, key: &str, value: &str) -> Result<(), String> {
-        Self::entry(key)?
-            .set_password(value)
-            .map_err(|e| e.to_string())
+        Self::entry(key)?.set_password(value).map_err(plain)
     }
     fn delete(&self, key: &str) {
         if let Ok(e) = Self::entry(key) {
@@ -1930,5 +1959,37 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("wrong state"), "{err}");
+    }
+
+    /// The chain a missing Secret Service comes as: keyring wraps dbus-secret-service, which wraps the dbus error.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_keychain_without_a_secret_service_says_so_plainly() {
+        let missing = |name: &str| {
+            keyring::Error::PlatformFailure(Box::new(dbus_secret_service::Error::Dbus(
+                dbus::Error::new_custom(name, "no Secret Service here"),
+            )))
+        };
+        assert_eq!(
+            plain(missing("org.freedesktop.DBus.Error.ServiceUnknown")),
+            "no Secret Service is running, so the app can't keep its tokens"
+        );
+        assert_eq!(
+            plain(missing("org.freedesktop.DBus.Error.NotSupported")),
+            "no Secret Service is running, so the app can't keep its tokens"
+        );
+        assert_eq!(
+            plain(missing("org.freedesktop.DBus.Error.FileNotFound")),
+            "the session bus the app was pointed at isn't there"
+        );
+        assert_eq!(
+            plain(missing("org.freedesktop.DBus.Error.BadAddress")),
+            "the session bus the app was pointed at isn't there"
+        );
+        // A dbus error the app doesn't name keeps its own words.
+        assert_eq!(
+            plain(missing("org.freedesktop.DBus.Error.AccessDenied")),
+            "Platform secure storage failure: DBus error: no Secret Service here"
+        );
     }
 }
