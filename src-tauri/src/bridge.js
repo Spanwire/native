@@ -113,15 +113,17 @@
     }
   }
   // Notifications through Apple, only in an iPhone build with them (push.rs); else there is no hub.push.
-  const applePush = platform === "ios" && "__SPANWIRE_APPLE_PUSH__" === "on";
-  const push = applePush
-    ? Object.freeze({
-        apple: Object.freeze({
-          on: (lang) => invoke("push_apple_on", { lang }),
-          off: () => invoke("push_apple_off"),
-        }),
-      })
-    : undefined;
+  let push;
+  if (platform === "ios" && "__SPANWIRE_APPLE_PUSH__" === "on") {
+    push = Object.freeze({
+      apple: Object.freeze({
+        on(lang) {
+          return invoke("push_apple_on", { lang });
+        },
+        off: () => invoke("push_apple_off"),
+      }),
+    });
+  }
   const hub = Object.freeze({
     ...(push && { push }),
     get signedIn() {
