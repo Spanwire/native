@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-hub-socket-send"
+description = "Enables the hub_socket_send command without any pre-configured scope."
+commands.allow = ["hub_socket_send"]
+
+[[permission]]
+identifier = "deny-hub-socket-send"
+description = "Denies the hub_socket_send command without any pre-configured scope."
+commands.deny = ["hub_socket_send"]
