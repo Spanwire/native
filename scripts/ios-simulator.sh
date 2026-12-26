@@ -14,7 +14,8 @@
 # It builds the Rust library itself and then the Xcode project in src-tauri/gen/apple, which skips Tauri's own Rust
 # step (SPANWIRE_RUST_BUILT). So it needs no running `tauri ios build`, which wants a simulator runtime of exactly the
 # SDK's version, and no signing: a simulator runs an unsigned app. SPANWIRE_SIMULATOR names the simulator (default:
-# "iPhone 17").
+# "iPhone 17"). SPANWIRE_APPLE_PUSH=1 builds it with notifications through Apple (src-tauri/src/push.rs): the simulator
+# has no APNs token without the entitlement, but shows and taps what `xcrun simctl push` sends it.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -24,7 +25,9 @@ target=aarch64-apple-ios-sim
 rust() {
   # The deployment target of the Xcode project (tauri.conf.json: bundle.iOS.minimumSystemVersion), and the bundled pages
   # rather than a development server, as `tauri build` gives them (custom-protocol).
-  (cd "$root/src-tauri" && IPHONEOS_DEPLOYMENT_TARGET=18.0 cargo build --lib --target "$target" --features tauri/custom-protocol)
+  local features=tauri/custom-protocol
+  if [ -n "${SPANWIRE_APPLE_PUSH:-}" ]; then features="$features,apple-push"; fi
+  (cd "$root/src-tauri" && IPHONEOS_DEPLOYMENT_TARGET=18.0 cargo build --lib --target "$target" --features "$features")
   # The Xcode project bundles the folder assets, empty and so not in git: a fresh clone has none.
   mkdir -p "$root/src-tauri/gen/apple/assets"
   mkdir -p "$root/src-tauri/gen/apple/Externals/arm64/debug"

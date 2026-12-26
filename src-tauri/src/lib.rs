@@ -345,8 +345,39 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         hub_socket_send,
         hub_socket_close,
         push_apple_on,
-        push_apple_off
+        push_apple_off,
+        push_opened
     ]
+}
+
+/// Where the app remembers that notifications are on, and their language (push.rs).
+#[cfg(all(target_os = "ios", feature = "apple-push"))]
+fn push_memory(app: &tauri::AppHandle) -> Result<push::File, String> {
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    Ok(push::File(dir.join("push-apple")))
+}
+
+/// At start: taps on notifications reach the app, notifications show while it is open, and while they are on the hub
+/// gets this iPhone's token again (Apple may have changed it).
+#[cfg(all(target_os = "ios", feature = "apple-push"))]
+fn push_start(app: &tauri::AppHandle, hub: hub::Hub) {
+    push::apple::start(app.clone());
+    let app = app.clone();
+    std::thread::spawn(move || {
+        if !hub.signed_in() {
+            return;
+        }
+        if let Ok(memory) = push_memory(&app) {
+            let _ = push::again(&push::apple::Device(app.clone()), &hub, &memory);
+        }
+    });
+}
+
+/// `spanwireNative.hub.push.opened()`: the path of the notification the person tapped, once, or null.
+#[cfg(all(target_os = "ios", feature = "apple-push"))]
+#[tauri::command]
+fn push_opened() -> Option<String> {
+    push::take_opened()
 }
 
 /// `spanwireNative.hub.push.apple.on(lang)`: asks the person, registers with Apple and gives the hub the device token
@@ -360,7 +391,8 @@ async fn push_apple_on(
 ) -> Result<String, String> {
     let hub = hub.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        push::turn_on(&push::apple::Device(app), &hub, &lang)
+        let memory = push_memory(&app)?;
+        push::turn_on(&push::apple::Device(app), &hub, &memory, &lang)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -374,9 +406,12 @@ async fn push_apple_off(
     hub: tauri::State<'_, hub::Hub>,
 ) -> Result<(), String> {
     let hub = hub.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || push::turn_off(&push::apple::Device(app), &hub))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        let memory = push_memory(&app)?;
+        push::turn_off(&push::apple::Device(app), &hub, &memory)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// The page's commands, and the driver's report.
@@ -493,6 +528,8 @@ pub fn run() {
             let hub = hub::Hub::new(&base, vault, way_back(app.handle()), move |signed_in| {
                 let _ = events.emit("hub:signed-in", signed_in);
             })?;
+            #[cfg(all(target_os = "ios", feature = "apple-push"))]
+            push_start(app.handle(), hub.clone());
             app.manage(hub);
             app.manage(Streams::default());
             app.manage(Sockets::default());
