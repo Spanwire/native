@@ -11,6 +11,7 @@ const COMMANDS: &[&str] = &[
     "hub_stream_close",
     "push_apple_on",
     "push_apple_off",
+    "push_opened",
     "hub_socket_open",
     "hub_socket_send",
     "hub_socket_close",

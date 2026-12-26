@@ -239,8 +239,8 @@ pub mod apple {
 
     /// At start, on the main thread, before the app has finished launching: the app's delegate becomes the
     /// notification center's, so a tap that starts the app reaches it too, and a notification shows while the app is
-    /// open.
-    pub fn start(app: tauri::AppHandle) {
+    /// open. `active` runs once the app is first active: before, the keychain may not answer yet.
+    pub fn start(app: tauri::AppHandle, active: impl FnOnce() + Send + 'static) {
         let _ = APP.set(app);
         CALLBACKS.call_once(add_callbacks);
         unsafe {
@@ -249,6 +249,26 @@ pub mod apple {
             let center: *mut AnyObject =
                 msg_send![class!(UNUserNotificationCenter), currentNotificationCenter];
             let _: () = msg_send![center, setDelegate: delegate];
+        }
+        let once = Mutex::new(Some(active));
+        let became = RcBlock::new(move |_note: std::ptr::NonNull<AnyObject>| {
+            if let Some(active) = once.lock().unwrap().take() {
+                std::thread::spawn(active);
+            }
+        });
+        unsafe {
+            let center: *mut AnyObject = msg_send![class!(NSNotificationCenter), defaultCenter];
+            let queue: *mut AnyObject = msg_send![class!(NSOperationQueue), mainQueue];
+            let name = NSString::from_str("UIApplicationDidBecomeActiveNotification");
+            let nothing: *const AnyObject = std::ptr::null();
+            // Kept for the app's lifetime; after the first time it does nothing.
+            let _token: *mut AnyObject = msg_send![
+                center,
+                addObserverForName: &*name,
+                object: nothing,
+                queue: queue,
+                usingBlock: &*became
+            ];
         }
     }
 

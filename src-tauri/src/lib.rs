@@ -361,14 +361,13 @@ fn push_memory(app: &tauri::AppHandle) -> Result<push::File, String> {
 /// gets this iPhone's token again (Apple may have changed it).
 #[cfg(all(target_os = "ios", feature = "apple-push"))]
 fn push_start(app: &tauri::AppHandle, hub: hub::Hub) {
-    push::apple::start(app.clone());
-    let app = app.clone();
-    std::thread::spawn(move || {
+    let handle = app.clone();
+    push::apple::start(app.clone(), move || {
         if !hub.signed_in() {
             return;
         }
-        if let Ok(memory) = push_memory(&app) {
-            let _ = push::again(&push::apple::Device(app.clone()), &hub, &memory);
+        if let Ok(memory) = push_memory(&handle) {
+            let _ = push::again(&push::apple::Device(handle.clone()), &hub, &memory);
         }
     });
 }
