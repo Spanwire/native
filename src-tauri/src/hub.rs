@@ -751,9 +751,10 @@ fn ws_url(http: &str) -> Option<Url> {
 }
 
 /// Whether an answer says the hub is away for now, not that it refuses: its proxy finds no hub while it restarts (502,
-/// 504), or the hub can't check the sign-in yet (503). Trying again helps, so a stream or socket isn't given up.
+/// 504), the hub can't check the sign-in yet (503), or a network in front of it has its own code for that (52x, 530).
+/// Trying again helps, so a stream or socket isn't given up.
 fn away(status: u16) -> bool {
-    matches!(status, 502..=504)
+    status >= 500
 }
 
 /// Asks the hub to upgrade to its ACP WebSocket with `token`, offering the `acp` subprotocol. TLS (for `wss`) is
@@ -1406,7 +1407,7 @@ mod tests {
                 ..
             })
         ));
-        for away in [502, 503, 504] {
+        for away in [502, 503, 504, 530] {
             seen.lock().unwrap().socket_refuses = Some(away);
             let (_send, got) = open_socket(&hub, ACP_PATH);
             assert!(matches!(next(&got), Err(SocketEnd::Lost(_))), "{away}");
