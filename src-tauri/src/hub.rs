@@ -65,18 +65,25 @@ pub struct Keychain;
 #[cfg_attr(feature = "acceptance", allow(dead_code))]
 fn plain(e: keyring::Error) -> String {
     #[cfg(target_os = "linux")]
-    {
-        let mut source = std::error::Error::source(&e);
-        while let Some(err) = source {
-            if let Some(dbus_secret_service::Error::Dbus(dbus)) = err.downcast_ref() {
-                if let Some(sentence) = dbus_sentence(dbus.name()) {
-                    return sentence.to_string();
-                }
-            }
-            source = err.source();
-        }
+    if let Some(sentence) = dbus_words(&e) {
+        return sentence.to_string();
     }
     e.to_string()
+}
+
+/// The sentence for the dbus error found by walking the error chain; `None` when there is no dbus error in it,
+/// or when its name isn't one the app names.
+#[cfg(target_os = "linux")]
+#[cfg_attr(feature = "acceptance", allow(dead_code))]
+fn dbus_words(e: &keyring::Error) -> Option<&'static str> {
+    let mut source = std::error::Error::source(e);
+    while let Some(err) = source {
+        if let Some(dbus_secret_service::Error::Dbus(dbus)) = err.downcast_ref() {
+            return dbus_sentence(dbus.name());
+        }
+        source = err.source();
+    }
+    None
 }
 
 /// The app's own sentence for a dbus error name it names; `None` for the rest, which keep their own words.
