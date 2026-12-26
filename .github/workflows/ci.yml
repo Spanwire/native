@@ -1,7 +1,8 @@
 name: CI
 
-# Everything runs on GitHub's macOS runners, free for a public repository: the app is built with Xcode's toolchain, and a pull request from
-# outside never runs on one of our Macs. Windows and Linux builds come with those platforms.
+# Most jobs run on GitHub's macOS runners, free for a public repository: the app is built with Xcode's toolchain, and a
+# pull request from outside never runs on one of our Macs. One job builds and tests on Linux; Windows and Android
+# builds come with those platforms.
 on:
   pull_request:
   push:
@@ -69,6 +70,23 @@ jobs:
       - run: npm ci
       # Unsigned: signing waits for the Apple Developer account (Developer ID, notarization).
       - run: npm run build
+
+  linux:
+    name: Linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: src-tauri }
+      # The app's build prerequisites on Debian/Ubuntu, plus libdbus-1-dev and pkg-config for the Secret Service (hub.rs).
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev pkg-config
+      - run: npm ci
+      - run: cargo clippy --all-targets -- -D warnings
+        working-directory: src-tauri
+      - run: cargo test
+        working-directory: src-tauri
+      # The .deb only: the AppImage takes much longer to build (the README says how).
+      - run: npm run build:linux
 
   ios:
     name: iOS build

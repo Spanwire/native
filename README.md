@@ -18,6 +18,19 @@ npm run build                     # src-tauri/target/release/bundle/macos/Spanwi
 npm run format:check && (cd src-tauri && cargo clippy --all-targets -- -D warnings)
 ```
 
+### On Linux
+
+Rust from rustup (`curl https://sh.rustup.rs -sSf | sh`) and Node, then Debian/Ubuntu's build prerequisites:
+
+```sh
+sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev pkg-config
+npm ci
+npm run build:linux               # src-tauri/target/release/bundle/deb/*.deb
+(cd src-tauri && cargo test)
+```
+
+CI builds only the .deb; the AppImage takes much longer to build: `npx tauri build --bundles appimage`. The tokens stay in the Secret Service (GNOME Keyring, KeePassXC); when none runs, sign-in says so plainly (hub.rs).
+
 ## Testing the door locally
 
 A station's door lets in only an app signed with the Team ID and app identifier it was built with. Released stations carry Spanwire's; until the Apple Developer account exists they carry none, and their door lets nobody in. To try the door with your own build:

@@ -44,7 +44,15 @@ tiny_http = "0.12"
 # This machine's stations, which only a computer has (door.rs).
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
 dirs = "7"
-keyring = { version = "3", features = ["apple-native", "windows-native"] }
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+
+# Linux: the Secret Service (GNOME Keyring, KeePassXC) keeps the tokens, as the macOS Keychain and the Windows
+# Credential Manager do. The app names the dbus errors itself, to say plainly when no Secret Service runs (hub.rs).
+[target.'cfg(target_os = "linux")'.dependencies]
+dbus-secret-service = "4"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+dbus = "0.9"
 
 # The iPhone's sign-in sheet (ASWebAuthenticationSession), through the same Objective-C bindings Tauri uses, and its
 # keychain, with items that stay on the device (keyring can't say so).
