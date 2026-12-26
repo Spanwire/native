@@ -131,7 +131,7 @@
   }
   // The path of a tapped notification, from the app, which keeps it until the page is there: at start (the tap that
   // started the app) and when the app says there is one. Only the page's own paths, as the app checked.
-  const openPath = (path) => {
+  function openPath(path) {
     if (typeof path !== "string" || !path.startsWith("/") || path.startsWith("//")) {
       return;
     }
@@ -140,7 +140,7 @@
       window.history.pushState(null, "", path);
       window.dispatchEvent(new PopStateEvent("popstate", { state: null }));
     }
-  };
+  }
   const openTapped = () => invoke("push_opened").then(openPath, () => {});
   // The hub's sockets by their id, each with the page's `on`; a closed one is gone, so a late message finds nothing.
   const sockets = new Map();

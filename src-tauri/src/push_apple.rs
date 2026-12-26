@@ -2,7 +2,7 @@
 //! center's delegate: notifications shown while the app is open, and the path of a tapped one for the page.
 
 use block2::{Block, RcBlock};
-use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
+use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
 use objc2::{class, msg_send, sel};
 use objc2_foundation::NSString;
 use std::ffi::c_void;
@@ -123,64 +123,60 @@ fn ask_and_register(tx: Sender<Token>) {
 /// APNs and the notification center answer the app's delegate, which is Tauri's: the callbacks are added to its
 /// class, once.
 fn add_callbacks() {
-    unsafe {
+    let cls = unsafe {
         let app: *mut AnyObject = msg_send![class!(UIApplication), sharedApplication];
         let delegate: *mut AnyObject = msg_send![app, delegate];
         let Some(delegate) = delegate.as_ref() else {
             return;
         };
-        let cls = delegate.class() as *const AnyClass as *mut AnyClass;
-        let types = c"v@:@@";
-        objc2::ffi::class_addMethod(
-            cls,
+        delegate.class() as *const AnyClass as *mut AnyClass
+    };
+    type Callback = extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject, *mut AnyObject);
+    type Present = extern "C-unwind" fn(
+        *mut AnyObject,
+        Sel,
+        *mut AnyObject,
+        *mut AnyObject,
+        *mut Block<dyn Fn(usize)>,
+    );
+    type Receive = extern "C-unwind" fn(
+        *mut AnyObject,
+        Sel,
+        *mut AnyObject,
+        *mut AnyObject,
+        *mut Block<dyn Fn()>,
+    );
+    let (callback, with_handler) = (c"v@:@@", c"v@:@@@?");
+    unsafe {
+        let apns = |name: Sel, f: Callback| {
+            add(cls, name, std::mem::transmute::<Callback, Imp>(f), callback)
+        };
+        apns(
             sel!(application:didRegisterForRemoteNotificationsWithDeviceToken:),
-            std::mem::transmute::<
-                extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject, *mut AnyObject),
-                objc2::runtime::Imp,
-            >(registered),
-            types.as_ptr(),
+            registered,
         );
-        objc2::ffi::class_addMethod(
-            cls,
+        apns(
             sel!(application:didFailToRegisterForRemoteNotificationsWithError:),
-            std::mem::transmute::<
-                extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject, *mut AnyObject),
-                objc2::runtime::Imp,
-            >(failed),
-            types.as_ptr(),
+            failed,
         );
-        let with_handler = c"v@:@@@?";
-        objc2::ffi::class_addMethod(
+        add(
             cls,
             sel!(userNotificationCenter:willPresentNotification:withCompletionHandler:),
-            std::mem::transmute::<
-                extern "C-unwind" fn(
-                    *mut AnyObject,
-                    Sel,
-                    *mut AnyObject,
-                    *mut AnyObject,
-                    *mut Block<dyn Fn(usize)>,
-                ),
-                objc2::runtime::Imp,
-            >(will_present),
-            with_handler.as_ptr(),
+            std::mem::transmute::<Present, Imp>(will_present),
+            with_handler,
         );
-        objc2::ffi::class_addMethod(
+        add(
             cls,
             sel!(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:),
-            std::mem::transmute::<
-                extern "C-unwind" fn(
-                    *mut AnyObject,
-                    Sel,
-                    *mut AnyObject,
-                    *mut AnyObject,
-                    *mut Block<dyn Fn()>,
-                ),
-                objc2::runtime::Imp,
-            >(did_receive),
-            with_handler.as_ptr(),
+            std::mem::transmute::<Receive, Imp>(did_receive),
+            with_handler,
         );
     }
+}
+
+/// One method added to the delegate's class; a method it has already stays as it is.
+unsafe fn add(cls: *mut AnyClass, name: Sel, imp: Imp, types: &std::ffi::CStr) {
+    objc2::ffi::class_addMethod(cls, name, imp, types.as_ptr());
 }
 
 /// A notification while the app is open: shown as a banner, in the list, with its sound, as when it is closed.
@@ -206,27 +202,27 @@ extern "C-unwind" fn did_receive(
     response: *mut AnyObject,
     handler: *mut Block<dyn Fn()>,
 ) {
-    let url = unsafe {
-        response.as_ref().and_then(|response| {
-            let notification: *mut AnyObject = msg_send![response, notification];
-            let request: *mut AnyObject = msg_send![notification, request];
-            let content: *mut AnyObject = msg_send![request, content];
-            let info: *mut AnyObject = msg_send![content, userInfo];
-            let key = NSString::from_str("url");
-            let value: *mut AnyObject = msg_send![info, objectForKey: &*key];
-            let value = value.as_ref()?;
-            let is_text: bool = msg_send![value, isKindOfClass: class!(NSString)];
-            is_text.then(|| (*(value as *const AnyObject as *const NSString)).to_string())
-        })
-    };
-    if super::tapped(url.as_deref()) {
-        if let Some(app) = APP.get() {
-            let _ = app.emit("push:opened", ());
-        }
+    let url = unsafe { url_of(response) };
+    if let (true, Some(app)) = (super::tapped(url.as_deref()), APP.get()) {
+        let _ = app.emit("push:opened", ());
     }
     if let Some(handler) = unsafe { handler.as_ref() } {
         handler.call(());
     }
+}
+
+/// The `url` a notification response's notification carries, when it is text.
+unsafe fn url_of(response: *mut AnyObject) -> Option<String> {
+    let response = response.as_ref()?;
+    let notification: *mut AnyObject = msg_send![response, notification];
+    let request: *mut AnyObject = msg_send![notification, request];
+    let content: *mut AnyObject = msg_send![request, content];
+    let info: *mut AnyObject = msg_send![content, userInfo];
+    let key = NSString::from_str("url");
+    let value: *mut AnyObject = msg_send![info, objectForKey: &*key];
+    let value = value.as_ref()?;
+    let is_text: bool = msg_send![value, isKindOfClass: class!(NSString)];
+    is_text.then(|| (*(value as *const AnyObject as *const NSString)).to_string())
 }
 
 extern "C-unwind" fn registered(
@@ -247,14 +243,15 @@ extern "C-unwind" fn registered(
 }
 
 extern "C-unwind" fn failed(_: *mut AnyObject, _: Sel, _: *mut AnyObject, error: *mut AnyObject) {
-    let message = unsafe {
-        error.as_ref().map(|e| {
-            let text: *mut objc2_foundation::NSString = msg_send![e, localizedDescription];
-            text.as_ref().map(|t| t.to_string()).unwrap_or_default()
-        })
+    let message = unsafe { description(error) };
+    answer(Err(format!("APNs refused to register: {message}")));
+}
+
+/// An NSError's localized description, or nothing.
+unsafe fn description(error: *mut AnyObject) -> String {
+    let Some(error) = error.as_ref() else {
+        return String::new();
     };
-    answer(Err(format!(
-        "APNs refused to register: {}",
-        message.unwrap_or_default()
-    )));
+    let text: *mut NSString = msg_send![error, localizedDescription];
+    text.as_ref().map(|t| t.to_string()).unwrap_or_default()
 }
