@@ -101,7 +101,7 @@ The workflow [`testflight.yml`](.github/workflows/testflight.yml) builds the iPh
 Once, in Apple's and GitHub's settings:
 
 1. An **App Store Connect API team key with the role Admin**, made by the Account Holder or an Admin in [App Store Connect](https://appstoreconnect.apple.com) under Users and Access → Integrations → App Store Connect API → Team Keys. Admin because the workflow signs with Apple's cloud-managed distribution certificate, which [requires it](https://developer.apple.com/help/account/certificates/cloud-managed-certificates/). The `.p8` file can be downloaded only once.
-2. In this repository under Settings → Secrets and variables → Actions, three secrets and one variable:
+2. In this repository under Settings → Environments, an environment `testflight` with **Deployment branches and tags** limited to the branch `main`, and in it three secrets and one variable. Not in the repository's own Actions secrets: those every workflow on every branch can read, and this key is an Admin's.
 
    | Name               | Kind     | What it is                                                                                              |
    | ------------------ | -------- | ------------------------------------------------------------------------------------------------------- |
@@ -112,7 +112,7 @@ Once, in Apple's and GitHub's settings:
 
 3. Before the first upload, an app record in App Store Connect for the identifier `app.spanwire.ios`.
 
-Then start it under Actions → TestFlight → **Run workflow**, or with `gh workflow run testflight.yml`. Without `upload` it only builds, signs and checks the `.ipa`; `gh workflow run testflight.yml -f upload=true` (or the tick box) also sends it to TestFlight. The build number is the run's number and attempt (`12.1`); the version stays the one in `src-tauri/tauri.conf.json`.
+Then start it from `main` under Actions → TestFlight → **Run workflow**, or with `gh workflow run testflight.yml`. Without `upload` it only builds, signs and checks the `.ipa`; `gh workflow run testflight.yml -f upload=true` (or the tick box) also sends it to TestFlight. The build number is the run's number and attempt (`12.1`); the version stays the one in `src-tauri/tauri.conf.json`.
 
 ## Licence
 

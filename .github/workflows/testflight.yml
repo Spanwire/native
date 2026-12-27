@@ -20,6 +20,8 @@ jobs:
   testflight:
     name: TestFlight
     runs-on: macos-latest
+    # The key is Admin's: as the environment's secrets, limited to main, a workflow pushed on another branch can't read it.
+    environment: testflight
     steps:
       # First, so a missing secret costs seconds of the runner, not a whole build.
       - name: Check the secrets
@@ -32,7 +34,7 @@ jobs:
           missing=0
           need() {
             if [ -z "$1" ]; then
-              echo "::error::The $2 $3 is missing: $4, then add it in this repository under Settings > Secrets and variables > Actions."
+              echo "::error::The $2 $3 is missing: $4, then add it in this repository under Settings > Environments > testflight."
               missing=1
             fi
           }
