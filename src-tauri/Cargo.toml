@@ -6,10 +6,18 @@ license = "AGPL-3.0-only"
 edition = "2021"
 publish = false
 
+# The app is a library, which the iPhone's Xcode project links (a static library) and main.rs starts on a computer.
+[lib]
+name = "spanwire_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
 [features]
 # A build for the acceptance test (acceptance/): tokens in memory, not the keychain, and sign-in answered by the test's
 # hub instead of the system browser. Never in a release.
 acceptance = []
+# Notifications through Apple's push service on the iPhone (push.rs): off, because it needs the aps-environment
+# entitlement, so a paid Apple Developer team, and the hub's half (Spanwire/spanwire#464, step 3).
+apple-push = []
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -20,15 +28,39 @@ tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
-dirs = "6"
 url = "2"
-base64 = "0.22"
-sha2 = "0.10"
-rand = "0.9"
+base64 = "0.23"
+sha2 = "0.11"
+rand = "0.10.5"
 # Native TLS checks certificates against the system's trust store (conventions: HTTPS clients).
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "native-tls"] }
-keyring = { version = "3", features = ["apple-native", "windows-native"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "json", "native-tls", "form"] }
+# The hub's ACP WebSocket (/api/live/acp) for the page, blocking like the rest of hub.rs, over the same native TLS.
+tungstenite = { version = "0.30", default-features = false, features = ["handshake", "native-tls"] }
 
 [dev-dependencies]
 tempfile = "3"
 tiny_http = "0.12"
+
+# This machine's stations, which only a computer has (door.rs).
+[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
+dirs = "7"
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+
+# Linux: the Secret Service (GNOME Keyring, KeePassXC) keeps the tokens, as the macOS Keychain and the Windows
+# Credential Manager do. The app names the dbus errors itself, to say plainly when no Secret Service runs (hub.rs).
+[target.'cfg(target_os = "linux")'.dependencies]
+dbus-secret-service = "4"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+dbus = "0.9"
+
+# The iPhone's sign-in sheet (ASWebAuthenticationSession), through the same Objective-C bindings Tauri uses, and its
+# keychain, with items that stay on the device (keyring can't say so).
+[target.'cfg(target_os = "ios")'.dependencies]
+security-framework = "3"
+core-foundation = "0.10"
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSString", "NSData", "NSURL", "NSError", "NSSet", "NSArray", "NSEnumerator"] }
+objc2-ui-kit = { version = "0.3", features = ["UIApplication", "UIWindow", "UIScene", "UIWindowScene", "UIResponder", "UIView", "UISceneDefinitions"] }
+objc2-authentication-services = { version = "0.3", features = ["ASWebAuthenticationSession", "ASWebAuthenticationSessionCallback", "ASFoundation", "block2"] }

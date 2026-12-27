@@ -1,0 +1,106 @@
+name: TestFlight
+
+# The iPhone app for TestFlight (Spanwire/spanwire#464, step 4), started by hand only. The README says what it needs.
+# Every run signs with the App Store Connect API key; only with "upload" ticked does the build go to Apple's TestFlight.
+on:
+  workflow_dispatch:
+    inputs:
+      upload:
+        description: Send the build to TestFlight
+        type: boolean
+        default: false
+
+concurrency:
+  group: testflight
+
+permissions:
+  contents: read
+
+jobs:
+  testflight:
+    name: TestFlight
+    runs-on: macos-latest
+    # The key is Admin's: as the environment's secrets, limited to main, a workflow pushed on another branch can't read it.
+    environment: testflight
+    steps:
+      # First, so a missing secret costs seconds of the runner, not a whole build.
+      - name: Check the secrets
+        env:
+          KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          KEY: ${{ secrets.APPLE_API_KEY }}
+          TEAM: ${{ vars.APPLE_TEAM_ID }}
+        run: |
+          missing=0
+          need() {
+            if [ -z "$1" ]; then
+              echo "::error::The $2 $3 is missing: $4, then add it in this repository under Settings > Environments > testflight."
+              missing=1
+            fi
+          }
+          keys="in App Store Connect under Users and Access > Integrations > App Store Connect API > Team Keys"
+          need "$KEY_ID" secret APPLE_API_KEY_ID "it is the Key ID of a team key made $keys"
+          need "$ISSUER" secret APPLE_API_ISSUER "it is the Issuer ID shown $keys"
+          need "$KEY" secret APPLE_API_KEY "it is the content of the .p8 file downloaded once when the key is made $keys"
+          need "$TEAM" variable APPLE_TEAM_ID "it is the Team ID shown at developer.apple.com/account under Membership details"
+          exit "$missing"
+
+      # The page is web/ as pinned in the repository (scripts/web.sh), as in CI. No build cache: what is signed is built anew.
+      - uses: actions/checkout@v7
+      - run: rustup target add aarch64-apple-ios
+      - run: npm ci
+
+      # The entitlements file Tauri signs the app with is empty in the repository: a local build needs no push capability.
+      - name: Add the production push entitlement
+        run: /usr/libexec/PlistBuddy -c "Add :aps-environment string production" src-tauri/gen/apple/spanwire_iOS/spanwire_iOS.entitlements
+
+      # altool looks for the key in ./private_keys, so it is run from the runner's temp folder.
+      - name: Write the API key
+        env:
+          KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          KEY: ${{ secrets.APPLE_API_KEY }}
+        run: |
+          umask 077
+          mkdir -p "$RUNNER_TEMP/private_keys"
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/private_keys/AuthKey_$KEY_ID.p8"
+
+      # The build number is the run's number, then the attempt's, so that a re-run can be uploaded too. It is set as
+      # bundleVersion: `--build-number` would append to the app's version, and Apple reads at most three integers.
+      # With the API key, Tauri lets Xcode sign at the export, with Apple's cloud-managed distribution certificate.
+      - name: Build the app
+        env:
+          # Tauri's names: APPLE_API_KEY is the key's ID, APPLE_API_KEY_PATH the .p8 file.
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_DEVELOPMENT_TEAM: ${{ vars.APPLE_TEAM_ID }}
+          BUILD_NUMBER: ${{ github.run_number }}.${{ github.run_attempt }}
+        run: |
+          export APPLE_API_KEY_PATH="$RUNNER_TEMP/private_keys/AuthKey_$APPLE_API_KEY.p8"
+          npm run tauri -- ios build --ci --export-method app-store-connect --features apple-push \
+            --config "{\"bundle\":{\"iOS\":{\"bundleVersion\":\"$BUILD_NUMBER\"}}}"
+
+      - name: Check the .ipa
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}.${{ github.run_attempt }}
+        run: |
+          unzip -q src-tauri/gen/apple/build/arm64/Spanwire.ipa -d "$RUNNER_TEMP/ipa"
+          app="$RUNNER_TEMP/ipa/Payload/Spanwire.app"
+          build="$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$app/Info.plist")"
+          push="$(codesign -d --entitlements - --xml "$app" | plutil -extract aps-environment raw -)"
+          echo "build $build, aps-environment $push"
+          [ "$build" = "$BUILD_NUMBER" ] || { echo "::error::The build number is $build, not $BUILD_NUMBER."; exit 1; }
+          [ "$push" = production ] || { echo "::error::The push entitlement is $push, not production."; exit 1; }
+
+      - name: Send it to TestFlight
+        if: ${{ inputs.upload }}
+        env:
+          KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          ipa="$GITHUB_WORKSPACE/src-tauri/gen/apple/build/arm64/Spanwire.ipa"
+          cd "$RUNNER_TEMP"
+          xcrun altool --upload-app --type ios --file "$ipa" --apiKey "$KEY_ID" --apiIssuer "$ISSUER"
+
+      - name: Remove the API key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/private_keys"

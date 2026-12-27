@@ -1,0 +1,14 @@
+{
+  "type": "pending",
+  "id": "e2a95d70-1b3c-4f86-8d47-5c0f9a2e6b13",
+  "sessionId": "8b0c6f2e-4d1a-4c3b-9e7f-2a5d1c0b9e84",
+  "agent": "apple",
+  "kind": "search",
+  "text": "renamed files",
+  "filters": {
+    "with_agent": "cqse-teamscale",
+    "since": "2026-12-01T00:00:00Z"
+  },
+  "reason": "search apple's messages for \"renamed files\", since \"2026-12-01T00:00:00Z\", with_agent \"cqse-teamscale\"",
+  "touchId": false
+}

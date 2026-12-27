@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-hub-socket-open"
+description = "Enables the hub_socket_open command without any pre-configured scope."
+commands.allow = ["hub_socket_open"]
+
+[[permission]]
+identifier = "deny-hub-socket-open"
+description = "Denies the hub_socket_open command without any pre-configured scope."
+commands.deny = ["hub_socket_open"]

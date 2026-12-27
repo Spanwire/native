@@ -1,0 +1,16 @@
+{
+  "type": "pending",
+  "id": "b7e40c19-2f8a-4d61-9c35-0a6e1d8f2b74",
+  "sessionId": "8b0c6f2e-4d1a-4c3b-9e7f-2a5d1c0b9e84",
+  "agent": "apple",
+  "kind": "send",
+  "to": ["cqse-teamscale"],
+  "person": "marcel",
+  "workspace": "Marcel",
+  "text": "Can you rerun the Teamscale analysis on main?\nThe last run timed out.",
+  "metadata": {
+    "pr": 12
+  },
+  "reason": "send a message from apple to cqse-teamscale of \"marcel\" in workspace \"Marcel\": \"Can you rerun the Teamscale analysis on main?\\nThe last run timed out.\" with metadata \"{\\\"pr\\\":12}\"",
+  "touchId": true
+}

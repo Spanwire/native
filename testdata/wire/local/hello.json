@@ -1,14 +1,17 @@
 {
   "type": "hello",
-  "protocol": 1,
+  "protocol": 3,
   "name": "devbox",
   "boundary": "presence",
+  "approve": true,
+  "tokenPrefix": "Xk3pQ9vR",
   "version": "0.1.0",
   "settings": {
     "allowSlashCommands": true,
     "allowBypass": false,
     "defaultMode": "auto",
-    "roots": ["/home/you/projects"]
+    "roots": ["/home/you/projects"],
+    "stopIdleAfterMinutes": 60
   },
   "limits": {
     "allowSlashCommands": true,

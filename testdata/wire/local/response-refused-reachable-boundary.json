@@ -1,0 +1,6 @@
+{
+  "type": "response",
+  "id": "3d7b2a91-5c64-4e0f-8a13-6b9d2e4f7c08",
+  "ok": false,
+  "error": "refused: not presence: only a presence station's sessions are reachable as an agent named here"
+}

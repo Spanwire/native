@@ -1,0 +1,6 @@
+{
+  "type": "response",
+  "id": "f19c3e07-6a2d-4b85-9e14-7d0b2c5a8f36",
+  "ok": false,
+  "error": "refused: settled already: the person answered with Touch ID"
+}

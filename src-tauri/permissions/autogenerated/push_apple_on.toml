@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-push-apple-on"
+description = "Enables the push_apple_on command without any pre-configured scope."
+commands.allow = ["push_apple_on"]
+
+[[permission]]
+identifier = "deny-push-apple-on"
+description = "Denies the push_apple_on command without any pre-configured scope."
+commands.deny = ["push_apple_on"]

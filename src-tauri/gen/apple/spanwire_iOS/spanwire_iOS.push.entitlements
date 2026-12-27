@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Only for a build with notifications through Apple (SPANWIRE_APPLE_PUSH=1 scripts/ios-device.sh, the apple-push feature): needs a
+     paid Apple Developer team whose app identifier has Push Notifications on. "development" is APNs' sandbox; TestFlight and the
+     App Store need "production". -->
+<plist version="1.0">
+<dict>
+	<key>aps-environment</key>
+	<string>development</string>
+</dict>
+</plist>

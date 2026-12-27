@@ -9,6 +9,12 @@ const COMMANDS: &[&str] = &[
     "hub_request",
     "hub_stream_open",
     "hub_stream_close",
+    "push_apple_on",
+    "push_apple_off",
+    "push_opened",
+    "hub_socket_open",
+    "hub_socket_send",
+    "hub_socket_close",
 ];
 
 // The acceptance build's report too (src-tauri/tauri.acceptance.conf.json grants it); a release has no such command.
@@ -21,6 +27,9 @@ const ACCEPTANCE: &[&str] = &[
     "hub_request",
     "hub_stream_open",
     "hub_stream_close",
+    "hub_socket_open",
+    "hub_socket_send",
+    "hub_socket_close",
     "acceptance_report",
 ];
 
