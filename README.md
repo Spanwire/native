@@ -101,7 +101,7 @@ The workflow [`testflight.yml`](.github/workflows/testflight.yml) builds the iPh
 Once, in Apple's and GitHub's settings:
 
 1. An **App Store Connect API team key with the role Admin**, made by the Account Holder or an Admin in [App Store Connect](https://appstoreconnect.apple.com) under Users and Access → Integrations → App Store Connect API → Team Keys. Admin because the workflow signs with Apple's cloud-managed distribution certificate, which [requires it](https://developer.apple.com/help/account/certificates/cloud-managed-certificates/). The `.p8` file can be downloaded only once.
-2. In this repository under Settings → Environments, an environment `testflight` with **Deployment branches and tags** limited to the branch `main`, and in it three secrets and one variable. Not in the repository's own Actions secrets: those every workflow on every branch can read, and this key is an Admin's.
+2. In this repository under Settings → Environments, an environment `testflight` with **Deployment branches and tags** limited to the branch `main` and the owner as **Required reviewers** (leave **Prevent self-review** off if the owner starts the workflow), so that every run waits for the owner's approval before it gets the secrets. Protecting `main` with a required review is a second line of defence. In the environment go three secrets and one variable. Not in the repository's own Actions secrets: those every workflow on every branch can read, and this key is an Admin's.
 
    | Name               | Kind     | What it is                                                                                              |
    | ------------------ | -------- | ------------------------------------------------------------------------------------------------------- |
