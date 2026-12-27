@@ -94,6 +94,26 @@ SPANWIRE_APPLE_TEAM=<your Team ID> scripts/ios-device.sh
 
 It builds the app, signs it, installs it on the connected iPhone and starts it, against Spanwire's hub (`scripts/ios-device.sh <hub URL>` for another one the iPhone can reach; `localhost` is the iPhone itself, not this Mac). The first build asks for your Mac's password to let `codesign` use the new certificate in your keychain: choose **Always Allow**. With a free Apple ID the iPhone first refuses to open an app from an unknown developer: Settings → General → VPN & Device Management → your Apple ID → **Trust**. More than one iPhone connected: `SPANWIRE_DEVICE=<name or identifier>`.
 
+### TestFlight
+
+The workflow [`testflight.yml`](.github/workflows/testflight.yml) builds the iPhone app for the App Store on one of GitHub's macOS runners, with notifications through Apple (production), and can send it to TestFlight. It builds the page in `web/` as pinned here.
+
+Once, in Apple's and GitHub's settings:
+
+1. An **App Store Connect API team key with the role Admin**, made by the Account Holder or an Admin in [App Store Connect](https://appstoreconnect.apple.com) under Users and Access → Integrations → App Store Connect API → Team Keys. Admin because the workflow signs with Apple's cloud-managed distribution certificate, which [requires it](https://developer.apple.com/help/account/certificates/cloud-managed-certificates/). The `.p8` file can be downloaded only once.
+2. In this repository under Settings → Secrets and variables → Actions, three secrets and one variable:
+
+   | Name               | Kind     | What it is                                                                                              |
+   | ------------------ | -------- | ------------------------------------------------------------------------------------------------------- |
+   | `APPLE_API_KEY_ID` | secret   | the key's Key ID                                                                                        |
+   | `APPLE_API_ISSUER` | secret   | the Issuer ID shown above the list of keys                                                              |
+   | `APPLE_API_KEY`    | secret   | the whole content of the `.p8` file                                                                     |
+   | `APPLE_TEAM_ID`    | variable | the Team ID, at [developer.apple.com/account](https://developer.apple.com/account) → Membership details |
+
+3. Before the first upload, an app record in App Store Connect for the identifier `app.spanwire.ios`.
+
+Then start it under Actions → TestFlight → **Run workflow**, or with `gh workflow run testflight.yml`. Without `upload` it only builds, signs and checks the `.ipa`; `gh workflow run testflight.yml -f upload=true` (or the tick box) also sends it to TestFlight. The build number is the run's number and attempt (`12.1`); the version stays the one in `src-tauri/tauri.conf.json`.
+
 ## Licence
 
 AGPL-3.0-only ([LICENSE](LICENSE)). Contributions need the [CLA](CLA.md).
