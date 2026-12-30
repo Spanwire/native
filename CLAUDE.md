@@ -9,6 +9,8 @@ npm ci
 npm run build                                   # the macOS app, unsigned
 npm run build:linux                             # the .deb, on Linux
 (cd src-tauri && cargo test)                    # the door client against testdata/wire/local, the hub client against a fake hub
+git tag -a vX.Y.Z -m "<headline>" origin/main    # then push the tag: releases the Mac app (README, Releasing)
+node --test scripts/*.test.mjs              # the release's scripts
 node --test src-tauri/src/*.test.mjs        # the bridge's live streams against a fake of Tauri's IPC; that the app logs nothing
 npm run acceptance                              # the app with its web UI in a window against a fake hub (#318): sign-in, the Sessions page live, no token in the page
 scripts/web.sh <commit>                         # the web UI's app build (Spanwire/web's build:native) into web/, pinned in web/VERSION

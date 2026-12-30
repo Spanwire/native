@@ -16,15 +16,17 @@ brew install --cask spanwire/tap/spanwire
 brew upgrade --cask spanwire       # later
 ```
 
+Delete an app you built yourself from Applications first: Homebrew doesn't overwrite it.
+
 ## Releasing
 
 A tag `vX.Y.Z` on main builds, signs, notarizes and publishes the app and updates the cask (`.github/workflows/release.yml`). The app has its own version numbers, independent of the station's.
 
 ```sh
-git tag v0.1.0 origin/main && git push origin v0.1.0
+git tag -a v0.1.0 -m "The first release" origin/main && git push origin v0.1.0
 ```
 
-Once, before the first tag: in this repository under Settings → Environments, make `release`, limit it to tags `v*`, and add these secrets:
+Once, before the first tag: in this repository under Settings → Environments, make `release`, limit it to tags `v*`, set yourself as required reviewer (a tag runs the workflow of the commit it names, so this is what guards the secrets), and add these secrets:
 
 | Secret                                                  | What it is                                                                                                                                                       |
 | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -59,7 +61,7 @@ CI builds only the .deb; the AppImage takes much longer to build: `npx tauri bui
 
 ## Testing the door locally
 
-A station's door lets in only an app signed with the Team ID and app identifier it was built with. Released stations carry Spanwire's; released stations (0.27.0 and later) let in an app signed by team `Z6DPG9H8FJ` as `app.spanwire.native` (station ADR 0057). To try the door with a build signed by another team:
+A station's door lets in only an app signed with the Team ID and app identifier it was built with. Released stations (0.27.0 and later) let in an app signed by team `Z6DPG9H8FJ` as `app.spanwire.native` (station ADR 0057). To try the door with a build signed by another team:
 
 1. In Xcode, Settings → Apple Accounts, sign in with your Apple ID. That gives a free Personal Team. Its Team ID: `defaults read com.apple.dt.Xcode IDEProvisioningTeamByIdentifier`. The first signed build creates an "Apple Development" certificate.
 2. Build the app signed with it: `APPLE_SIGNING_IDENTITY="Apple Development: <you> (<id>)" npm run build` (`security find-identity -p codesigning -v` lists it). The app's identifier is `app.spanwire.native` (`src-tauri/tauri.conf.json`).

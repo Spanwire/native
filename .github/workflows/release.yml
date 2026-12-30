@@ -1,6 +1,6 @@
 name: Release
 
-# A tag vX.Y.Z on main releases the Mac app (ADR 0069 in Spanwire/spanwire): built for Apple silicon and Intel, signed with
+# A tag vX.Y.Z on main releases the Mac app (ADRs 0069 and 0143 in Spanwire/spanwire): built for Apple silicon and Intel, signed with
 # Spanwire's Developer ID, notarized, attached to a GitHub release and named by the cask in Spanwire/homebrew-tap.
 # The README says what it needs.
 on:
@@ -12,6 +12,8 @@ concurrency:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   release:
@@ -42,12 +44,19 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          # No build step gets a token or key from a checkout.
+          persist-credentials: false
 
       - name: Read the version from the tag
         id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           version="$(scripts/release-version.sh "$GITHUB_REF_NAME")"
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::$GITHUB_REF_NAME is not on main."; exit 1; }
+          # checkout leaves the tag pointing at the commit; the headline is in the tag itself.
+          git -c "http.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64)" fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          [ "$(git cat-file -t "$GITHUB_REF_NAME")" = tag ] || { echo "::error::$GITHUB_REF_NAME has no headline: tag it with git tag -a -m."; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       # Before the build, so a wrong deploy key fails early.
@@ -55,13 +64,20 @@ jobs:
         with:
           repository: Spanwire/homebrew-tap
           ssh-key: ${{ secrets.HOMEBREW_TAP_SSH_KEY }}
-          path: tap
+          path: tap-check
+          persist-credentials: false
 
       # No build cache: what is signed is built anew.
       - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - run: npm ci
       - run: cargo test
         working-directory: src-tauri
+
+      # Built without any secret: every crate's build script runs here.
+      - name: Build
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: npm run tauri -- build --no-bundle --target universal-apple-darwin --config "{\"version\":\"$VERSION\"}"
 
       - name: Write the API key
         env:
@@ -72,7 +88,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/private_keys"
           printf '%s\n' "$KEY" > "$RUNNER_TEMP/private_keys/AuthKey_$KEY_ID.p8"
 
-      - name: Build, sign and notarize the app
+      - name: Sign and notarize the app
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -82,7 +98,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           export APPLE_API_KEY_PATH="$RUNNER_TEMP/private_keys/AuthKey_$APPLE_API_KEY.p8"
-          npm run tauri -- build --bundles app --target universal-apple-darwin --config "{\"version\":\"$VERSION\"}"
+          npm run tauri -- bundle --bundles app --target universal-apple-darwin --config "{\"version\":\"$VERSION\"}"
 
       # A station's door lets in only this team and identifier (station ADR 0057), and Homebrew's download only opens
       # when it is notarized. Tauri only warns when it skips either.
@@ -98,29 +114,54 @@ jobs:
           xcrun stapler validate "$app"
           spctl --assess --type execute -vv "$app"
 
+      - name: List what the app contains
+        uses: anchore/sbom-action@v0
+        with:
+          path: src-tauri
+          format: cyclonedx-json
+          output-file: Spanwire.cdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      # A published zip is never replaced: the cask in the tap holds its checksum.
       - name: Publish the release
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          zip="$RUNNER_TEMP/Spanwire_$VERSION.zip"
-          ditto -c -k --keepParent src-tauri/target/universal-apple-darwin/release/bundle/macos/Spanwire.app "$zip"
-          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" "$zip" --clobber
+          name="Spanwire_$VERSION.zip"
+          zip="$RUNNER_TEMP/$name"
+          assets="$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' 2>/dev/null || true)"
+          if grep -qx "$name" <<< "$assets"; then
+            gh release download "$GITHUB_REF_NAME" --pattern "$name" --dir "$RUNNER_TEMP" --clobber
           else
-            gh release create "$GITHUB_REF_NAME" "$zip" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
+            ditto -c -k --keepParent src-tauri/target/universal-apple-darwin/release/bundle/macos/Spanwire.app "$zip"
+            headline="$(git tag -l --format='%(contents:subject)' "$GITHUB_REF_NAME")"
+            if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+              gh release upload "$GITHUB_REF_NAME" "$zip" Spanwire.cdx.json --clobber
+            else
+              gh release create "$GITHUB_REF_NAME" "$zip" Spanwire.cdx.json --verify-tag --title "$GITHUB_REF_NAME: $headline" --notes "$headline" --generate-notes
+            fi
           fi
-          mkdir -p tap/Casks
-          scripts/cask.sh "$VERSION" "$(shasum -a 256 "$zip" | cut -d' ' -f1)" > tap/Casks/spanwire.rb
+          echo "zip=$zip" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(shasum -a 256 "$zip" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: ${{ steps.publish.outputs.zip }}
+
+      - uses: actions/checkout@v7
+        with:
+          repository: Spanwire/homebrew-tap
+          ssh-key: ${{ secrets.HOMEBREW_TAP_SSH_KEY }}
+          path: tap
 
       - name: Push the cask
-        working-directory: tap
-        run: |
-          git config user.name spanwire-release
-          git config user.email noreply@github.com
-          git add Casks/spanwire.rb
-          git diff --cached --quiet || git commit -m "spanwire ${GITHUB_REF_NAME#v}"
-          git push
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          SHA256: ${{ steps.publish.outputs.sha256 }}
+        run: scripts/push-cask.sh tap "$VERSION" "$SHA256"
 
       - name: Remove the API key
         if: always()
