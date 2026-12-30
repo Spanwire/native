@@ -10,7 +10,7 @@ pin="Spanwire/web@$web_commit"
 tries=${SHIP_TRIES:-90}
 poll=${SHIP_POLL_SECONDS:-20}
 
-# The homelab pulls the new image by itself; a site that is restarting or still old is asked again.
+# The deploy that called this has checked the site; one that is restarting or still old is asked again.
 attempt=1
 until [ "$(sh "$here/deployed.sh")" = "$web_commit" ]; do
   if [ "$attempt" -ge "$tries" ]; then

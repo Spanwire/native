@@ -1,16 +1,17 @@
 name: Web deployed
 
-# Releases the Mac app and uploads the iPhone app to TestFlight for a new web UI (ADR 0144). Spanwire/web's CI calls it
-# right after it pushed the web image:
+# Releases the Mac app and uploads the iPhone app to TestFlight for a new web UI (ADR 0144). The deploy workflow of
+# Spanwire/ansible calls it after its health check, after every deploy:
 #
 #   gh workflow run web-deployed.yml -R Spanwire/native --ref main -f commit=<full web sha>
 #
-# It pins that commit, waits until the site serves it, tags and starts both releases. A newer call cancels this one.
+# It pins that commit, checks that the site serves it, tags and starts both releases; a commit that is released already
+# releases nothing. A newer call cancels this one.
 on:
   workflow_dispatch:
     inputs:
       commit:
-        description: The commit of Spanwire/web whose image was pushed (40 hex)
+        description: The commit of Spanwire/web that is deployed (40 hex)
         type: string
         required: true
 

@@ -1,7 +1,7 @@
 name: Web pin
 
 # Brings web/ to one commit of Spanwire/web (ADR 0144): one pin pull request, merged once its CI is green. The workflow
-# Web deployed calls it for the commit whose image was pushed; by hand it takes web's newest. The README says what it needs.
+# Web deployed calls it for the deployed commit; by hand it takes web's newest. The README says what it needs.
 on:
   workflow_call:
     inputs:

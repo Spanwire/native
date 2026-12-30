@@ -26,7 +26,7 @@ Once: allow the workflow to open pull requests, under Settings → Actions → G
 
 ## Releasing
 
-A deploy of the web UI releases both apps from the same web commit (Spanwire/spanwire ADR 0144). Spanwire/web's CI calls this right after it pushed the web image, with a fine-grained token for Spanwire/native that has **Actions: read and write** and nothing else:
+A deploy of the web UI releases both apps from the same web commit (Spanwire/spanwire ADR 0144). The deploy workflow of Spanwire/ansible calls this after its health check, with a fine-grained token for Spanwire/native that has **Actions: read and write** and nothing else:
 
 ```sh
 gh workflow run web-deployed.yml -R Spanwire/native --ref main -f commit=<full web sha>
