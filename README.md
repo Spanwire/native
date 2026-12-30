@@ -7,6 +7,32 @@ Spanwire's apps: the web UI, bundled in a [Tauri](https://tauri.app) app, with t
 - **The app signs in to the hub** as a native OAuth client (Spanwire/spanwire ADR 0067, 0068): it registers itself once by dynamic client registration, then runs the authorization code flow with PKCE in the system browser, which comes back to a loopback port (RFC 8252). The tokens, for `/api/v1` only, stay in the keychain; the page calls the hub through the app and never holds one. `src-tauri/src/hub.rs` is the hub's client. The hub is `https://app.spanwire.app`, or `SPANWIRE_HUB_URL` for a development hub.
 - **The page sees one bridge**, `window.spanwireNative` (`src-tauri/src/bridge.js`): the stations and their sessions, `spanwire:local` and `spanwire:acp` events, and `request(station, action, args)` for the door's actions; `hub.signedIn`, `hub.signIn()`, `hub.signOut()`, `hub.request(method, path, body)`, `hub.stream(path, events, on, state)` (the hub's live streams under `/api/live`, in the shape of the web UI's `client/hub.ts`), `hub.socket(path, on)` (the hub's ACP WebSocket, `/api/live/acp` only, which the app opens with its token: `send(text)` and `close()`) and `spanwire:hub` events for the hub.
 
+## Installing
+
+On a Mac with macOS 26 or later:
+
+```sh
+brew install --cask spanwire/tap/spanwire
+brew upgrade --cask spanwire       # later
+```
+
+## Releasing
+
+A tag `vX.Y.Z` on main builds, signs, notarizes and publishes the app and updates the cask (`.github/workflows/release.yml`). The app has its own version numbers, independent of the station's.
+
+```sh
+git tag v0.1.0 origin/main && git push origin v0.1.0
+```
+
+Once, before the first tag: in this repository under Settings → Environments, make `release`, limit it to tags `v*`, and add these secrets:
+
+| Secret                                                  | What it is                                                                                                                                                       |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `APPLE_CERTIFICATE`                                     | The "Developer ID Application" certificate of team `Z6DPG9H8FJ` with its private key: in Keychain Access, export it as `.p12`, then `base64 -i certificate.p12`. |
+| `APPLE_CERTIFICATE_PASSWORD`                            | The password given at that export.                                                                                                                               |
+| `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`, `APPLE_API_KEY` | An App Store Connect API team key (Users and Access → Integrations): its Key ID, the Issuer ID and the content of the `.p8` file.                                |
+| `HOMEBREW_TAP_SSH_KEY`                                  | The private half of a new key (`ssh-keygen -t ed25519 -N "" -f tap`); add `tap.pub` to Spanwire/homebrew-tap as a deploy key with write access.                  |
+
 ## Building
 
 Needs Rust (`brew install rustup && rustup default stable`), Node and Xcode. Homebrew keeps `cargo` out of the PATH: `export PATH="$(brew --prefix rustup)/bin:$PATH"`.
@@ -33,7 +59,7 @@ CI builds only the .deb; the AppImage takes much longer to build: `npx tauri bui
 
 ## Testing the door locally
 
-A station's door lets in only an app signed with the Team ID and app identifier it was built with. Released stations carry Spanwire's; until the Apple Developer account exists they carry none, and their door lets nobody in. To try the door with your own build:
+A station's door lets in only an app signed with the Team ID and app identifier it was built with. Released stations carry Spanwire's; released stations (0.27.0 and later) let in an app signed by team `Z6DPG9H8FJ` as `app.spanwire.native` (station ADR 0057). To try the door with a build signed by another team:
 
 1. In Xcode, Settings → Apple Accounts, sign in with your Apple ID. That gives a free Personal Team. Its Team ID: `defaults read com.apple.dt.Xcode IDEProvisioningTeamByIdentifier`. The first signed build creates an "Apple Development" certificate.
 2. Build the app signed with it: `APPLE_SIGNING_IDENTITY="Apple Development: <you> (<id>)" npm run build` (`security find-identity -p codesigning -v` lists it). The app's identifier is `app.spanwire.native` (`src-tauri/tauri.conf.json`).
