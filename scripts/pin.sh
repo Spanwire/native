@@ -5,7 +5,7 @@
 #   pin.sh publish <commit>   with web/ built at that commit on main: one pin pull request, its CI, and the merge
 #
 # A pull request made with the workflow's token starts no CI, so publish starts ci.yml on the branch itself, waits and
-# merges. Nothing else makes the merge wait: main has no required checks.
+# merges. Nothing else makes the merge wait: main has no required checks. It ends well only with the pin on main.
 set -eu
 command=$1
 commit=$2
@@ -15,27 +15,29 @@ poll=${PIN_POLL_SECONDS:-20}
 
 pinned() { git show "$1:web/VERSION" 2>/dev/null || true; }
 
+# How $2 stands to $1 in Spanwire/web: identical, ahead, behind or diverged.
+stands() { gh api "repos/Spanwire/web/compare/$1...$2" --jq .status; }
+
 needed() {
   git fetch -q origin main
-  [ "$(pinned origin/main)" != "$pin" ] || return 1
-  # A pin whose CI failed is not tried again until main or Spanwire/web moves, or someone starts the workflow by hand.
-  if [ "${FORCE:-}" != true ] && git fetch -q origin "$branch" 2>/dev/null; then
-    head=$(git rev-parse FETCH_HEAD)
-    if [ "$(pinned "$head")" = "$pin" ] && [ "$(git rev-parse "$head^")" = "$(git rev-parse origin/main)" ]; then
-      last=$(gh run list --workflow ci.yml --commit "$head" --json conclusion --jq '.[0].conclusion // empty')
-      [ "$last" != failure ] || return 1
-    fi
-  fi
+  current=$(pinned origin/main)
+  [ "$current" != "$pin" ] || return 1
+  case $(stands main "$commit") in
+    identical | behind) ;;
+    *) echo "::error::$commit is not on Spanwire/web's main." >&2; exit 1 ;;
+  esac
+  # The pin only moves forward: a run for an older commit, started late or again, leaves a newer one alone.
+  on=$(stands "${current#*@}" "$commit") || exit 1
+  [ "$on" != behind ]
 }
 
-publish() {
-  [ "$(cat web/VERSION)" = "$pin" ] || { echo "web/ is not $pin" >&2; exit 1; }
+# Commits web/ on top of main as it is now, opens or refreshes the pull request and runs CI on it.
+attempt() {
+  git fetch -q origin main
+  git checkout -q -f -B "$branch" origin/main
   base=$(git rev-parse HEAD)
-  title="NATIVE #694: The page at Spanwire/web@$(printf %.7s "$commit")"
-  body="$pin, built by \`scripts/web.sh\`. Spanwire/spanwire#694.
-
-The workflow Web pin refreshes this pull request with every change of Spanwire/web's main and merges it once CI is green."
-  git checkout -q -B "$branch"
+  rm -rf web
+  cp -R "$built" web
   git add -A -f web
   git -c 'user.name=github-actions[bot]' -c 'user.email=41898282+github-actions[bot]@users.noreply.github.com' commit -qm "$title"
   sha=$(git rev-parse HEAD)
@@ -63,13 +65,27 @@ The workflow Web pin refreshes this pull request with every change of Spanwire/w
     sleep "$poll"
   done
   [ "$state" = "completed success" ] || { echo "::error::CI of the pin: $state (run $run)" >&2; exit 1; }
+}
 
-  git fetch -q origin main
-  if [ "$(git rev-parse origin/main)" != "$base" ]; then
-    echo "main moved while CI ran: the next run pins on the new main."
-    return
-  fi
-  gh pr merge "$branch" --squash --match-head-commit "$sha"
+publish() {
+  [ "$(cat web/VERSION)" = "$pin" ] || { echo "web/ is not $pin" >&2; exit 1; }
+  built=$(mktemp -d)/web
+  cp -R web "$built"
+  title="NATIVE #694: The page at Spanwire/web@$(printf %.7s "$commit")"
+  body="$pin, built by \`scripts/web.sh\`. Spanwire/spanwire#694.
+
+The workflow Web pin merges this pull request once CI is green, and refreshes it for a newer Spanwire/web."
+  for _ in 1 2 3; do
+    attempt
+    git fetch -q origin main
+    if [ "$(git rev-parse origin/main)" = "$base" ]; then
+      gh pr merge "$branch" --squash --match-head-commit "$sha"
+      return
+    fi
+    echo "main moved while CI ran: pinning again on the new main."
+  done
+  echo "::error::main kept moving: $pin is not merged." >&2
+  exit 1
 }
 
 case $command in

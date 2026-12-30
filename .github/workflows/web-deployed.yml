@@ -1,25 +1,45 @@
 name: Web deployed
 
-# Releases the Mac app and uploads the iPhone app to TestFlight when a new web UI is deployed (ADR 0144). Nothing calls
-# it: Watchtower deploys by itself, so it asks https://app.spanwire.app/version.json on a schedule. By hand:
-# gh workflow run web-deployed.yml
+# Releases the Mac app and uploads the iPhone app to TestFlight for a new web UI (ADR 0144). Spanwire/web's CI calls it
+# right after it pushed the web image:
+#
+#   gh workflow run web-deployed.yml -R Spanwire/native --ref main -f commit=<full web sha>
+#
+# It pins that commit, waits until the site serves it, tags and starts both releases. A newer call cancels this one.
 on:
-  schedule:
-    - cron: "*/15 * * * *"
   workflow_dispatch:
+    inputs:
+      commit:
+        description: The commit of Spanwire/web whose image was pushed (40 hex)
+        type: string
+        required: true
 
 concurrency:
   group: web-deployed
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
+  pin:
+    name: Pin
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/pin.yml
+    with:
+      commit: ${{ inputs.commit }}
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+
   ship:
     name: Ship
-    if: github.ref == 'refs/heads/main'
+    needs: pin
+    # Also when the commit was pinned already, so that the pin's own jobs were skipped.
+    if: ${{ !cancelled() && needs.pin.result == 'success' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 45
     permissions:
       # The release's tag.
       contents: write
@@ -27,7 +47,8 @@ jobs:
       actions: write
     steps:
       - uses: actions/checkout@v7
-        with: { fetch-depth: 0 }
+        with: { ref: main, fetch-depth: 0 }
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: scripts/ship.sh
+          COMMIT: ${{ inputs.commit }}
+        run: scripts/ship.sh "$COMMIT"

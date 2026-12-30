@@ -1,11 +1,18 @@
 name: Web pin
 
-# Keeps web/ at Spanwire/web's main (Spanwire/spanwire#694): one pin pull request, merged once its CI is green. It asks
-# for web's newest commit on a schedule, so Spanwire/web needs no token for this repository. The README says what it needs.
+# Brings web/ to one commit of Spanwire/web (ADR 0144): one pin pull request, merged once its CI is green. The workflow
+# Web deployed calls it for the commit whose image was pushed; by hand it takes web's newest. The README says what it needs.
 on:
-  schedule:
-    - cron: "*/15 * * * *"
+  workflow_call:
+    inputs:
+      commit:
+        type: string
+        required: true
   workflow_dispatch:
+    inputs:
+      commit:
+        description: A commit of Spanwire/web's main (40 hex); empty for the newest
+        type: string
 
 concurrency:
   group: pin
@@ -17,9 +24,6 @@ jobs:
   check:
     name: Check
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      actions: read
     outputs:
       commit: ${{ steps.web.outputs.commit }}
       needed: ${{ steps.web.outputs.needed }}
@@ -29,11 +33,10 @@ jobs:
       - id: web
         env:
           GH_TOKEN: ${{ github.token }}
-          # A run started by hand also tries a pin again whose CI failed.
-          FORCE: ${{ github.event_name == 'workflow_dispatch' }}
+          COMMIT: ${{ inputs.commit }}
         run: |
-          commit="$(git ls-remote https://github.com/Spanwire/web.git refs/heads/main | cut -f1)"
-          [ -n "$commit" ]
+          commit="${COMMIT:-$(git ls-remote https://github.com/Spanwire/web.git refs/heads/main | cut -f1)}"
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Not a full commit of Spanwire/web."; exit 1; }
           needed="$(scripts/pin.sh needed "$commit")"
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
           echo "needed=$needed" >> "$GITHUB_OUTPUT"
@@ -62,6 +65,8 @@ jobs:
           name: web
           path: web
           include-hidden-files: true
+          # A re-run of all jobs builds it again.
+          overwrite: true
           retention-days: 1
 
   merge:

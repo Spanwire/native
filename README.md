@@ -20,15 +20,19 @@ Delete an app you built yourself from Applications first: Homebrew doesn't overw
 
 ## The web UI's pin
 
-`web/` follows Spanwire/web's main (Spanwire/spanwire#694). The workflow Web pin ([`pin.yml`](.github/workflows/pin.yml)) asks every 15 minutes (GitHub may start it later) for web's newest commit, builds it with `scripts/web.sh`, opens or refreshes one pull request from the branch `native-694-web-pin`, runs CI on it and merges it once green. A pin whose CI failed stays open and is tried again when `main` or web's `main` moves, or with `gh workflow run pin.yml`. GitHub stops a public repository's schedule after 60 days without activity.
+`web/` follows the deployed web UI (Spanwire/spanwire#694). The workflow Web pin ([`pin.yml`](.github/workflows/pin.yml)) builds one commit of Spanwire/web with `scripts/web.sh`, opens or refreshes one pull request from the branch `native-694-web-pin`, runs CI on it and merges it once green. The pin only moves forward. A pin whose CI failed stays open. Web deployed runs it; `gh workflow run pin.yml` pins web's newest commit by hand.
 
-Once: allow the workflow to open pull requests, under Settings → Actions → General → Workflow permissions → **Allow GitHub Actions to create and approve pull requests**, first in the organization, then in this repository. It needs no secret.
+Once: allow the workflow to open pull requests, under Settings → Actions → General → Workflow permissions → **Allow GitHub Actions to create and approve pull requests**, first in the organization, then in this repository.
 
 ## Releasing
 
-A deploy of the web UI releases both apps from the same web commit (Spanwire/spanwire ADR 0144). Nothing has to call this repository and no token is needed: the workflow Web deployed ([`web-deployed.yml`](.github/workflows/web-deployed.yml)) reads <https://app.spanwire.app/version.json> every 15 minutes (GitHub may start it later). When the deployed commit is not the one the latest release tag carries, it tags the newest commit on `main` whose `web/` is that commit with the next patch version and starts the Mac release and the TestFlight upload on the tag. `gh workflow run web-deployed.yml` asks at once.
+A deploy of the web UI releases both apps from the same web commit (Spanwire/spanwire ADR 0144). Spanwire/web's CI calls this right after it pushed the web image, with a fine-grained token for Spanwire/native that has **Actions: read and write** and nothing else:
 
-It releases nothing while the site serves no `version.json` or `main` never pinned the deployed commit. It handles a deploy once: a release that waits for approval or failed, and a failed upload, are not started again. Re-run the failed run yourself. Both check `web/VERSION` against the site again when they run, so after a newer deploy the older tag's run refuses.
+```sh
+gh workflow run web-deployed.yml -R Spanwire/native --ref main -f commit=<full web sha>
+```
+
+[`web-deployed.yml`](.github/workflows/web-deployed.yml) pins the commit, waits up to 30 minutes until <https://app.spanwire.app/version.json> names it, tags the newest `main` whose `web/` is that commit with the next patch version and starts the Mac release and the TestFlight upload on the tag. A newer call cancels the one before, and releases of older tags still waiting for approval. If the site does not serve the commit in time, or CI of the pin fails, the run fails: re-run it. A release or upload that failed after the tag is re-run on its own. Both check `web/VERSION` against the site again when they run.
 
 A tag `vX.Y.Z` on main pushed by hand still builds, signs, notarizes and publishes the app and updates the cask (`.github/workflows/release.yml`), with the same check. The app has its own version numbers, independent of the station's.
 

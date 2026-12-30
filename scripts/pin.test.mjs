@@ -15,9 +15,12 @@ echo "$*" >> "$GH_LOG"
 case "$1 $2" in
   "run list")
     case "$*" in
-      *databaseId*) echo 7 ;;
-      *) echo "$GH_LAST" ;;
+      *"release.yml --status waiting"*) echo "$GH_WAITING" ;;
+      *waiting*) ;;
+      *) echo 7 ;;
     esac ;;
+  "api repos/Spanwire/web/compare/main..."*) echo "$GH_ON_MAIN" ;;
+  "api "*) echo "$GH_STANDS" ;;
   "run view")
     [ -z "$GH_MOVE_MAIN" ] || git -C "$GH_MOVE_MAIN" push -q origin HEAD:main
     echo "completed $GH_CI" ;;
@@ -57,12 +60,15 @@ function repo(t, pinned = sha("a")) {
         PATH: `${join(dir, "bin")}:${process.env.PATH}`,
         GH_LOG: log,
         GH_CI: "success",
-        GH_LAST: "",
+        GH_ON_MAIN: "identical",
+        GH_STANDS: "ahead",
+        GH_WAITING: "",
         GH_PR: "",
         GH_BROKEN: "",
         GH_MOVE_MAIN: "",
-        FORCE: "",
         PIN_POLL_SECONDS: "0",
+        SHIP_POLL_SECONDS: "0",
+        SHIP_TRIES: "2",
         ...env,
       },
     });
@@ -102,24 +108,30 @@ test("an open pin pull request is refreshed, not doubled", (t) => {
   assert.doesNotMatch(calls(), /^pr create/m);
 });
 
-test("a red pin is not merged, and not tried again unless by hand", (t) => {
+test("the pin only moves forward, and only along web's main", (t) => {
+  const { run } = repo(t);
+  assert.equal(run("pin.sh", ["needed", sha("b")], { GH_ON_MAIN: "behind" }), "true\n");
+  assert.equal(run("pin.sh", ["needed", sha("b")], { GH_STANDS: "behind" }), "false\n");
+  assert.throws(() => run("pin.sh", ["needed", sha("b")], { GH_ON_MAIN: "diverged" }), { status: 1 });
+});
+
+test("a red pin is not merged", (t) => {
   const { work, run, calls } = repo(t);
   build(work, sha("b"));
   assert.throws(() => run("pin.sh", ["publish", sha("b")], { GH_CI: "failure" }), { status: 1 });
   assert.doesNotMatch(calls(), /^pr merge/m);
-  git(work, "checkout", "-q", "main");
-  assert.equal(run("pin.sh", ["needed", sha("b")], { GH_LAST: "failure" }), "false\n");
-  assert.equal(run("pin.sh", ["needed", sha("b")], { GH_LAST: "failure", FORCE: "true" }), "true\n");
-  assert.equal(run("pin.sh", ["needed", sha("c")], { GH_LAST: "failure" }), "true\n");
 });
 
-test("a pin tested on an older main is not merged", (t) => {
-  const { dir, work, run, calls } = repo(t);
+test("a pin tested on an older main is tested again on the new one before it is merged", (t) => {
+  const { dir, work, run, calls, origin } = repo(t);
   git(dir, "clone", "-q", "origin.git", "other");
   git(join(dir, "other"), "commit", "-qm", "meanwhile", "--allow-empty");
   build(work, sha("b"));
+  // The fake pushes the other commit during each CI run; only the first push changes main.
   assert.match(run("pin.sh", ["publish", sha("b")], { GH_MOVE_MAIN: join(dir, "other") }), /main moved/);
-  assert.doesNotMatch(calls(), /^pr merge/m);
+  assert.equal(calls().match(/^workflow run ci.yml/gm).length, 2);
+  assert.equal(calls().match(/^pr merge/gm).length, 1);
+  assert.equal(origin("rev-parse", "native-694-web-pin^"), origin("rev-parse", "main"));
 });
 
 test("what is not the deployed web UI is refused", (t) => {
@@ -147,43 +159,52 @@ function released(t) {
   git(work, "commit", "-qam", "pin b");
   git(work, "commit", "-qm", "native change", "--allow-empty");
   git(work, "push", "-q", "origin", "HEAD:main");
-  const ship = (commit, env = {}) => r.run("ship.sh", [], { ...deployed(r.dir, `{"commit":"${commit}"}`), ...env });
+  // The run is for `commit`; the site serves `serving`.
+  const ship = (commit, env = {}, serving = commit) =>
+    r.run("ship.sh", [commit], { ...deployed(r.dir, `{"commit":"${serving}"}`), ...env });
   return { ...r, ship };
 }
 
-test("a new deploy tags the newest main with its pin and starts both releases on the tag, once", (t) => {
+const started = (calls) =>
+  calls()
+    .split("\n")
+    .filter((c) => c.startsWith("workflow run"));
+
+test("the deployed commit is tagged on the newest main with its pin, and both releases start on the tag, once", (t) => {
   const { ship, calls, origin } = released(t);
   ship(sha("b"));
   assert.equal(origin("rev-parse", "v0.1.1^{commit}"), origin("rev-parse", "main"));
   assert.equal(origin("cat-file", "-t", "v0.1.1"), "tag");
-  assert.equal(calls(), "workflow run release.yml --ref v0.1.1\nworkflow run testflight.yml --ref v0.1.1 -f upload=true\n");
-  // Waiting for approval, failed or released: later runs neither tag nor start anything.
+  assert.deepEqual(started(calls), ["workflow run release.yml --ref v0.1.1", "workflow run testflight.yml --ref v0.1.1 -f upload=true"]);
   assert.match(ship(sha("b")), /v0.1.1 carries/);
   assert.equal(origin("tag"), "v0.1.0\nv0.1.1");
-  assert.equal(calls().split("\n").length, 3);
+  assert.equal(started(calls).length, 2);
 });
 
-test("a deploy of an older web commit is released from the main commit that pinned it", (t) => {
+test("an older web commit is released from the main commit that pinned it", (t) => {
   const { ship, origin } = released(t);
   ship(sha("b"));
   ship(sha("a"));
   assert.equal(origin("rev-parse", "v0.1.2^{commit}"), origin("rev-parse", "v0.1.0^{commit}"));
 });
 
-test("a deploy main never pinned, and a site without version.json, release nothing and fail nothing", (t) => {
+test("a release still waiting for approval is cancelled for the newer one", (t) => {
+  const { ship, calls } = released(t);
+  ship(sha("b"), { GH_WAITING: "41" });
+  assert.match(calls(), /^run cancel 41$/m);
+});
+
+test("nothing is released while the site serves another commit, or one main never pinned", (t) => {
   const { dir, ship, run, calls, origin } = released(t);
-  assert.match(ship(sha("c")), /never pinned/);
-  assert.match(run("ship.sh", [], deployed(dir, "<!doctype html>")), /no version yet/);
+  assert.throws(() => ship(sha("b"), {}, sha("a")), { status: 1 });
+  assert.throws(() => run("ship.sh", [sha("b")], deployed(dir, "<!doctype html>")), { status: 1 });
+  assert.throws(() => run("ship.sh", [sha("b")], { SPANWIRE_VERSION_URL: `file://${join(dir, "nowhere")}` }), { status: 1 });
+  assert.throws(() => ship(sha("c")), { status: 1 });
   assert.equal(origin("tag"), "v0.1.0");
   assert.equal(calls(), "");
 });
 
-test("a site that can't be read fails the run", (t) => {
-  const { dir, run } = released(t);
-  assert.throws(() => run("ship.sh", [], { SPANWIRE_VERSION_URL: `file://${join(dir, "nowhere")}` }), { status: 1 });
-});
-
-test("an upload that can't be started does not hold back the release, and fails the run", (t) => {
+test("a release that can't be started does not hold back the upload, and fails the run", (t) => {
   const { ship, calls } = released(t);
   assert.throws(() => ship(sha("b"), { GH_BROKEN: "release.yml" }), { status: 1 });
   assert.match(calls(), /^workflow run testflight.yml /m);
