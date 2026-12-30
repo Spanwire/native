@@ -47,7 +47,7 @@ jobs:
         with: { workspaces: src-tauri }
       - run: cargo test
         working-directory: src-tauri
-      - run: node --test src-tauri/src/*.test.mjs
+      - run: node --test src-tauri/src/*.test.mjs scripts/*.test.mjs
 
   acceptance:
     name: Acceptance
