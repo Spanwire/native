@@ -16,7 +16,8 @@
 //     router and cancel; else the bridge moves the page's history there and tells the router with a "popstate".
 //   - request(method, path, body): a call to the hub's /api/v1, resolving with { status, body }, as fetch would. Signed
 //     out (no token, or the hub no longer takes it) it resolves with { status: 401, body: { error: "not signed in" } };
-//     it rejects only when the hub can't be reached.
+//     it rejects only when the hub can't be reached. GET /version.json, the deployed web UI's version, is the one path
+//     outside /api/v1; it is asked without the token.
 //   - stream(path, events, on, state): follows one of the hub's live streams (path under /api/live, the hub's
 //     live.md) until the returned function is called. on(event, data) gets each of the named events with its data
 //     parsed; state("live" | "connecting" | "lost") says how the connection goes, as the web UI's client/hub.ts reads

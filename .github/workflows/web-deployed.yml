@@ -1,10 +1,11 @@
 name: Web deployed
 
-# What a deploy of the web UI calls (Spanwire/spanwire#694): releases the Mac app and uploads the iPhone app to
-# TestFlight from the deployed web commit, with the next patch version.
-#
-#   gh workflow run web-deployed.yml -R Spanwire/native --ref main
+# Releases the Mac app and uploads the iPhone app to TestFlight when a new web UI is deployed (ADR 0144). Nothing calls
+# it: Watchtower deploys by itself, so it asks https://app.spanwire.app/version.json on a schedule. By hand:
+# gh workflow run web-deployed.yml
 on:
+  schedule:
+    - cron: "*/15 * * * *"
   workflow_dispatch:
 
 concurrency:
@@ -18,11 +19,11 @@ jobs:
     name: Ship
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 10
     permissions:
       # The release's tag.
       contents: write
-      # To start the pin, the release and TestFlight.
+      # To start the release and TestFlight.
       actions: write
     steps:
       - uses: actions/checkout@v7

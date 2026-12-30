@@ -22,7 +22,7 @@ case "$1 $2" in
     [ -z "$GH_MOVE_MAIN" ] || git -C "$GH_MOVE_MAIN" push -q origin HEAD:main
     echo "completed $GH_CI" ;;
   "pr list") echo "$GH_PR" ;;
-  "release view") [ -n "$GH_ASSETS" ] && echo "$GH_ASSETS" ;;
+  "workflow run") [ "$3" != "$GH_BROKEN" ] || exit 1 ;;
 esac
 `;
 
@@ -59,12 +59,10 @@ function repo(t, pinned = sha("a")) {
         GH_CI: "success",
         GH_LAST: "",
         GH_PR: "",
-        GH_ASSETS: "",
+        GH_BROKEN: "",
         GH_MOVE_MAIN: "",
         FORCE: "",
         PIN_POLL_SECONDS: "0",
-        SHIP_POLL_SECONDS: "0",
-        SHIP_TRIES: "2",
         ...env,
       },
     });
@@ -79,13 +77,6 @@ function deployed(dir, body) {
   writeFileSync(join(dir, "version.json"), body);
   return { SPANWIRE_VERSION_URL: `file://${join(dir, "version.json")}` };
 }
-// Spanwire/web with one commit on main.
-function webRepo(dir) {
-  git(dir, "init", "-q", "-b", "main", "webrepo");
-  git(join(dir, "webrepo"), "commit", "-qm", "web", "--allow-empty");
-  return { commit: git(join(dir, "webrepo"), "rev-parse", "HEAD"), env: { SPANWIRE_WEB_REPO: join(dir, "webrepo") } };
-}
-
 test("a pin is needed only for a web commit main does not have", (t) => {
   const { run } = repo(t);
   assert.equal(run("pin.sh", ["needed", sha("a")]), "false\n");
@@ -146,37 +137,54 @@ test("the next version is a patch bump of the highest release", () => {
   assert.equal(next(""), "v0.1.0\n");
 });
 
-test("a deploy tags main with the next patch and starts both releases on the tag", (t) => {
-  const { dir, work, run, calls, origin } = repo(t);
+// A release v0.1.0 of the first web commit, and main pinned at a second one, with a native change on top.
+function released(t) {
+  const r = repo(t);
+  const { work } = r;
   git(work, "tag", "-a", "v0.1.0", "-m", "first");
   git(work, "push", "-q", "origin", "v0.1.0");
+  build(work, sha("b"));
+  git(work, "commit", "-qam", "pin b");
   git(work, "commit", "-qm", "native change", "--allow-empty");
   git(work, "push", "-q", "origin", "HEAD:main");
-  const env = deployed(dir, `{"commit":"${sha("a")}"}`);
-  run("ship.sh", [], env);
+  const ship = (commit, env = {}) => r.run("ship.sh", [], { ...deployed(r.dir, `{"commit":"${commit}"}`), ...env });
+  return { ...r, ship };
+}
+
+test("a new deploy tags the newest main with its pin and starts both releases on the tag, once", (t) => {
+  const { ship, calls, origin } = released(t);
+  ship(sha("b"));
   assert.equal(origin("rev-parse", "v0.1.1^{commit}"), origin("rev-parse", "main"));
   assert.equal(origin("cat-file", "-t", "v0.1.1"), "tag");
-  assert.match(calls(), /^workflow run release.yml --ref v0.1.1$/m);
-  assert.match(calls(), /^workflow run testflight.yml --ref v0.1.1 -f upload=true$/m);
-  // The same deploy again: no new version, and a released Mac app is not released twice.
-  writeFileSync(join(dir, "gh.log"), "");
-  run("ship.sh", [], { ...env, GH_ASSETS: "Spanwire_0.1.1.zip" });
+  assert.equal(calls(), "workflow run release.yml --ref v0.1.1\nworkflow run testflight.yml --ref v0.1.1 -f upload=true\n");
+  // Waiting for approval, failed or released: later runs neither tag nor start anything.
+  assert.match(ship(sha("b")), /v0.1.1 carries/);
   assert.equal(origin("tag"), "v0.1.0\nv0.1.1");
-  assert.doesNotMatch(calls(), /release.yml/);
+  assert.equal(calls().split("\n").length, 3);
 });
 
-test("a deploy of an older web commit than the pin is refused at once", (t) => {
-  const { dir, run, calls, origin } = repo(t);
-  const web = webRepo(dir);
-  assert.throws(() => run("ship.sh", [], { ...web.env, ...deployed(dir, `{"commit":"${sha("c")}"}`) }), { status: 1 });
-  assert.equal(origin("tag"), "");
-  assert.doesNotMatch(calls(), /workflow run/);
+test("a deploy of an older web commit is released from the main commit that pinned it", (t) => {
+  const { ship, origin } = released(t);
+  ship(sha("b"));
+  ship(sha("a"));
+  assert.equal(origin("rev-parse", "v0.1.2^{commit}"), origin("rev-parse", "v0.1.0^{commit}"));
 });
 
-test("a deploy of web's newest commit starts the pin and releases nothing until it is on main", (t) => {
-  const { dir, run, calls, origin } = repo(t);
-  const web = webRepo(dir);
-  assert.throws(() => run("ship.sh", [], { ...web.env, ...deployed(dir, `{"commit":"${web.commit}"}`) }), { status: 1 });
-  assert.equal(calls(), "workflow run pin.yml --ref main\n");
-  assert.equal(origin("tag"), "");
+test("a deploy main never pinned, and a site without version.json, release nothing and fail nothing", (t) => {
+  const { dir, ship, run, calls, origin } = released(t);
+  assert.match(ship(sha("c")), /never pinned/);
+  assert.match(run("ship.sh", [], deployed(dir, "<!doctype html>")), /no version yet/);
+  assert.equal(origin("tag"), "v0.1.0");
+  assert.equal(calls(), "");
+});
+
+test("a site that can't be read fails the run", (t) => {
+  const { dir, run } = released(t);
+  assert.throws(() => run("ship.sh", [], { SPANWIRE_VERSION_URL: `file://${join(dir, "nowhere")}` }), { status: 1 });
+});
+
+test("an upload that can't be started does not hold back the release, and fails the run", (t) => {
+  const { ship, calls } = released(t);
+  assert.throws(() => ship(sha("b"), { GH_BROKEN: "release.yml" }), { status: 1 });
+  assert.match(calls(), /^workflow run testflight.yml /m);
 });

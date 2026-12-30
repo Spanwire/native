@@ -277,6 +277,14 @@ fn client(
     .map_err(Clone::clone)
 }
 
+/// A hub's answer as the page gets it: `{ status, body }`, the body parsed where it is JSON.
+fn answer(res: reqwest::blocking::Response) -> Value {
+    let status = res.status().as_u16();
+    let text = res.text().unwrap_or_default();
+    let body = serde_json::from_str(&text).unwrap_or(Value::String(text));
+    json!({ "status": status, "body": body })
+}
+
 /// One hub, signed in or not.
 #[derive(Clone)]
 pub struct Hub {
@@ -522,12 +530,23 @@ impl Hub {
     /// refreshed once; a token the hub no longer takes signs the person out. Signed out, it answers as the hub answers
     /// a signed-out page, `401` with `{ error: "not signed in" }`, so the web UI reads it as it does in a browser; an
     /// error is only what a browser's fetch rejects on too, a hub that can't be reached.
+    ///
+    /// The one other path is `GET /version.json`, which names the deployed web UI (ADR 0144): the page compares it with
+    /// its own. It goes without the token, so also signed out.
     pub fn request(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
+        let method = reqwest::Method::from_bytes(method.to_uppercase().as_bytes())
+            .map_err(|_| format!("no such method: {method}"))?;
+        if method == reqwest::Method::GET && self.exactly(path, "/version.json") {
+            let res = self
+                .http()?
+                .get(self.url(path))
+                .send()
+                .map_err(|e| format!("the hub can't be reached: {e}"))?;
+            return Ok(answer(res));
+        }
         if !self.under(path, "/api/v1/") {
             return Err(format!("the app calls only /api/v1, not {path}"));
         }
-        let method = reqwest::Method::from_bytes(method.to_uppercase().as_bytes())
-            .map_err(|_| format!("no such method: {method}"))?;
         let res = self.authorized(|token| {
             let mut req = self
                 .http()?
@@ -546,10 +565,7 @@ impl Hub {
             }
             Err(e) => return Err(e),
         };
-        let status = res.status().as_u16();
-        let text = res.text().unwrap_or_default();
-        let body = serde_json::from_str(&text).unwrap_or(Value::String(text));
-        Ok(json!({ "status": status, "body": body }))
+        Ok(answer(res))
     }
 
     /// Follows one of the hub's live streams (`path` under `/api/live`, its `live.md`) with the app's token, once:
@@ -1134,6 +1150,8 @@ mod tests {
         socket_closes: Vec<Option<u16>>,
         /// The status the socket's upgrade is refused with though the token is valid (403 read-only, 503 unavailable).
         socket_refuses: Option<u16>,
+        /// The `Authorization` of each read of `/version.json`.
+        version: Vec<Option<String>>,
     }
 
     /// A hub with the endpoints the app uses, as Better Auth answers them in the contract tests' hub.
@@ -1188,6 +1206,10 @@ mod tests {
                                 json!({ "access_token": seen.valid, "refresh_token": format!("refresh-{n}") }),
                             )
                         }
+                    }
+                    "/version.json" => {
+                        seen.version.push(header(&req, "Authorization"));
+                        json(json!({ "commit": "abc", "committedAt": "2026-12-30T00:00:00Z" }))
                     }
                     ACP_PATH => {
                         upgrade_acp(req, seen, &s);
@@ -1887,6 +1909,27 @@ mod tests {
         let api = &seen.lock().unwrap().api;
         assert_eq!(api[0].0, "POST");
         assert_eq!(api[0].2.as_deref(), Some(r#"{"name":"devbox"}"#));
+    }
+
+    #[test]
+    fn the_deployed_version_is_read_without_the_token() {
+        let (base, seen) = fake_hub();
+        let (hub, _, _) = hub(&base);
+        let version = json!({ "status": 200, "body": { "commit": "abc", "committedAt": "2026-12-30T00:00:00Z" } });
+        assert_eq!(hub.request("get", "/version.json", None).unwrap(), version);
+        hub.sign_in().unwrap();
+        assert_eq!(hub.request("GET", "/version.json", None).unwrap(), version);
+        for (method, path) in [
+            ("POST", "/version.json"),
+            ("GET", "/version.json?x=1"),
+            ("GET", "/version.json#x"),
+            ("GET", "/version.json/x"),
+            ("GET", "/x/../version.json"),
+            ("GET", "https://evil.example/version.json"),
+        ] {
+            assert!(hub.request(method, path, None).is_err(), "{method} {path}");
+        }
+        assert_eq!(seen.lock().unwrap().version, vec![None, None]);
     }
 
     #[test]

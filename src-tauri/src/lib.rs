@@ -106,7 +106,7 @@ fn hub_sign_out(hub: tauri::State<'_, hub::Hub>) {
     hub.sign_out()
 }
 
-/// `spanwireNative.hub.request(method, path, body)`: a call to the hub's `/api/v1` with the app's token, which the page
+/// `spanwireNative.hub.request(method, path, body)`: a call to the hub's `/api/v1` with the app's token (or `GET /version.json` without it), which the page
 /// never sees; resolves with `{ status, body }`.
 #[tauri::command]
 async fn hub_request(
