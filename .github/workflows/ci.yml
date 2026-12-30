@@ -4,6 +4,8 @@ name: CI
 # pull request from outside never runs on one of our Macs. One job builds and tests on Linux; Windows and Android
 # builds come with those platforms.
 on:
+  # The pin of the web UI starts CI on its branch itself (pin.yml).
+  workflow_dispatch:
   pull_request:
   push:
     branches: [main]

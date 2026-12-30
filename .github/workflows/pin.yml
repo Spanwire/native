@@ -1,0 +1,88 @@
+name: Web pin
+
+# Keeps web/ at Spanwire/web's main (Spanwire/spanwire#694): one pin pull request, merged once its CI is green. It asks
+# for web's newest commit on a schedule, so Spanwire/web needs no token for this repository. The README says what it needs.
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: pin
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      commit: ${{ steps.web.outputs.commit }}
+      needed: ${{ steps.web.outputs.needed }}
+    steps:
+      - uses: actions/checkout@v7
+        with: { ref: main, fetch-depth: 0 }
+      - id: web
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # A run started by hand also tries a pin again whose CI failed.
+          FORCE: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          commit="$(git ls-remote https://github.com/Spanwire/web.git refs/heads/main | cut -f1)"
+          [ -n "$commit" ]
+          needed="$(scripts/pin.sh needed "$commit")"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "needed=$needed" >> "$GITHUB_OUTPUT"
+
+  # The web UI's packages run their scripts here, so this job can write nothing.
+  build:
+    name: Build
+    needs: check
+    if: needs.check.outputs.needed == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with: { ref: main, persist-credentials: false }
+      - name: Read web's Node version
+        env:
+          COMMIT: ${{ needs.check.outputs.commit }}
+        run: curl -fsS "https://raw.githubusercontent.com/Spanwire/web/$COMMIT/.nvmrc" > "$RUNNER_TEMP/web.nvmrc"
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: ${{ runner.temp }}/web.nvmrc
+      - env:
+          COMMIT: ${{ needs.check.outputs.commit }}
+        run: scripts/web.sh "$COMMIT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web
+          path: web
+          include-hidden-files: true
+          retention-days: 1
+
+  merge:
+    name: Pull request
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+      pull-requests: write
+      # To start CI on the pin's branch.
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+        with: { ref: main, fetch-depth: 0 }
+      - run: rm -rf web
+      - uses: actions/download-artifact@v8
+        with:
+          name: web
+          path: web
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.check.outputs.commit }}
+        run: scripts/pin.sh publish "$COMMIT"

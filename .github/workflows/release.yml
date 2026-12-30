@@ -2,10 +2,11 @@ name: Release
 
 # A tag vX.Y.Z on main releases the Mac app (ADRs 0069 and 0143 in Spanwire/spanwire): built for Apple silicon and Intel, signed with
 # Spanwire's Developer ID, notarized, attached to a GitHub release and named by the cask in Spanwire/homebrew-tap.
-# The README says what it needs.
+# The README says what it needs. A deploy of the web UI starts it on the tag it made (web-deployed.yml).
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 concurrency:
   group: release
@@ -46,6 +47,10 @@ jobs:
           fetch-depth: 0
           # No build step gets a token or key from a checkout.
           persist-credentials: false
+
+      # The app and the deployed web UI are the same (Spanwire/spanwire#694).
+      - name: Check that web/ is deployed
+        run: scripts/check-deployed.sh
 
       - name: Read the version from the tag
         id: version

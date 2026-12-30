@@ -18,12 +18,26 @@ brew upgrade --cask spanwire       # later
 
 Delete an app you built yourself from Applications first: Homebrew doesn't overwrite it.
 
+## The web UI's pin
+
+`web/` follows Spanwire/web's main (Spanwire/spanwire#694). The workflow Web pin ([`pin.yml`](.github/workflows/pin.yml)) asks every 15 minutes (GitHub may start it later) for web's newest commit, builds it with `scripts/web.sh`, opens or refreshes one pull request from the branch `native-694-web-pin`, runs CI on it and merges it once green. A pin whose CI failed stays open and is tried again when `main` or web's `main` moves, or with `gh workflow run pin.yml`. GitHub stops a public repository's schedule after 60 days without activity.
+
+Once: allow the workflow to open pull requests, under Settings → Actions → General → Workflow permissions → **Allow GitHub Actions to create and approve pull requests**, first in the organization, then in this repository. It needs no secret.
+
 ## Releasing
 
-A tag `vX.Y.Z` on main builds, signs, notarizes and publishes the app and updates the cask (`.github/workflows/release.yml`). The app has its own version numbers, independent of the station's.
+A deploy of the web UI releases both apps from the same web commit:
 
 ```sh
-git tag -a v0.1.0 -m "The first release" origin/main && git push origin v0.1.0
+gh workflow run web-deployed.yml -R Spanwire/native --ref main
+```
+
+[`web-deployed.yml`](.github/workflows/web-deployed.yml) reads the deployed commit from <https://app.spanwire.app/version.json>, tags the `main` whose `web/` is that commit with the next patch version, and starts the Mac release and the TestFlight upload on the tag. It waits for the pin when the deployed commit is web's newest and not yet pinned, and refuses any other difference. Both releases check `web/VERSION` against the site again when they run, so approve them before the next deploy. A caller outside this repository needs a fine-grained token for Spanwire/native with **Actions: read and write**, nothing else.
+
+A tag `vX.Y.Z` on main pushed by hand still builds, signs, notarizes and publishes the app and updates the cask (`.github/workflows/release.yml`), with the same check. The app has its own version numbers, independent of the station's.
+
+```sh
+git tag -a v0.2.0 -m "<headline>" origin/main && git push origin v0.2.0
 ```
 
 Once, before the first tag: in this repository under Settings → Environments, make `release`, limit it to tags `v*`, set yourself as required reviewer (a tag runs the workflow of the commit it names, so this is what guards the secrets), and add these secrets:
@@ -124,12 +138,12 @@ It builds the app, signs it, installs it on the connected iPhone and starts it, 
 
 ### TestFlight
 
-The workflow [`testflight.yml`](.github/workflows/testflight.yml) builds the iPhone app for the App Store on one of GitHub's macOS runners, with notifications through Apple (production), and can send it to TestFlight. It builds the page in `web/` as pinned here.
+The workflow [`testflight.yml`](.github/workflows/testflight.yml) builds the iPhone app for the App Store on one of GitHub's macOS runners, with notifications through Apple (production), and can send it to TestFlight. It builds the page in `web/` as pinned here, and uploads only when that is the deployed one.
 
 Once, in Apple's and GitHub's settings:
 
 1. An **App Store Connect API team key with the role Admin**, made by the Account Holder or an Admin in [App Store Connect](https://appstoreconnect.apple.com) under Users and Access → Integrations → App Store Connect API → Team Keys. Admin because the workflow signs with Apple's cloud-managed distribution certificate, which [requires it](https://developer.apple.com/help/account/certificates/cloud-managed-certificates/). The `.p8` file can be downloaded only once.
-2. In this repository under Settings → Environments, an environment `testflight` with **Deployment branches and tags** limited to the branch `main` and the owner as **Required reviewers** (leave **Prevent self-review** off if the owner starts the workflow), so that every run waits for the owner's approval before it gets the secrets. Protecting `main` with a required review is a second line of defence. In the environment go three secrets and one variable. Not in the repository's own Actions secrets: those every workflow on every branch can read, and this key is an Admin's.
+2. In this repository under Settings → Environments, an environment `testflight` with **Deployment branches and tags** limited to the branch `main` and tags `v*`, and the owner as **Required reviewers** (leave **Prevent self-review** off if the owner starts the workflow), so that every run waits for the owner's approval before it gets the secrets. Protecting `main` with a required review is a second line of defence. In the environment go three secrets and one variable. Not in the repository's own Actions secrets: those every workflow on every branch can read, and this key is an Admin's.
 
    | Name               | Kind     | What it is                                                                                              |
    | ------------------ | -------- | ------------------------------------------------------------------------------------------------------- |
@@ -140,7 +154,7 @@ Once, in Apple's and GitHub's settings:
 
 3. Before the first upload, an app record in App Store Connect for the identifier `app.spanwire.ios`.
 
-Then start it from `main` under Actions → TestFlight → **Run workflow**, or with `gh workflow run testflight.yml`. Without `upload` it only builds, signs and checks the `.ipa`; `gh workflow run testflight.yml -f upload=true` (or the tick box) also sends it to TestFlight. The build number is the run's number and attempt (`12.1`); the version stays the one in `src-tauri/tauri.conf.json`.
+A deploy of the web UI starts it on the release's tag (Releasing). By hand, start it from `main` under Actions → TestFlight → **Run workflow**, or with `gh workflow run testflight.yml`. Without `upload` it only builds, signs and checks the `.ipa`; `gh workflow run testflight.yml -f upload=true` (or the tick box) also sends it to TestFlight. The build number is the run's number and attempt (`12.1`); the version is the tag's on a release's tag, else the one in `src-tauri/tauri.conf.json`.
 
 ## Licence
 

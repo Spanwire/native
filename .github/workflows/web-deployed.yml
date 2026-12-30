@@ -1,0 +1,32 @@
+name: Web deployed
+
+# What a deploy of the web UI calls (Spanwire/spanwire#694): releases the Mac app and uploads the iPhone app to
+# TestFlight from the deployed web commit, with the next patch version.
+#
+#   gh workflow run web-deployed.yml -R Spanwire/native --ref main
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: web-deployed
+
+permissions:
+  contents: read
+
+jobs:
+  ship:
+    name: Ship
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      # The release's tag.
+      contents: write
+      # To start the pin, the release and TestFlight.
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ship.sh

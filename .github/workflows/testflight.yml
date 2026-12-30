@@ -1,6 +1,7 @@
 name: TestFlight
 
-# The iPhone app for TestFlight (Spanwire/spanwire#464, step 4), started by hand only. The README says what it needs.
+# The iPhone app for TestFlight (Spanwire/spanwire#464, step 4), started by hand, or by a deploy of the web UI on the
+# release's tag (web-deployed.yml). The README says what it needs.
 # Every run signs with the App Store Connect API key; only with "upload" ticked does the build go to Apple's TestFlight.
 on:
   workflow_dispatch:
@@ -47,6 +48,10 @@ jobs:
 
       # The page is web/ as pinned in the repository (scripts/web.sh), as in CI. No build cache: what is signed is built anew.
       - uses: actions/checkout@v7
+      # What goes to TestFlight has the deployed web UI (Spanwire/spanwire#694).
+      - name: Check that web/ is deployed
+        if: ${{ inputs.upload }}
+        run: scripts/check-deployed.sh
       - run: rustup target add aarch64-apple-ios
       - run: npm ci
 
@@ -67,6 +72,7 @@ jobs:
       # The build number is the run's number, then the attempt's, so that a re-run can be uploaded too. It is set as
       # bundleVersion: `--build-number` would append to the app's version, and Apple reads at most three integers.
       # With the API key, Tauri lets Xcode sign at the export, with Apple's cloud-managed distribution certificate.
+      # On a release's tag the version is the tag's, else tauri.conf.json's.
       - name: Build the app
         env:
           # Tauri's names: APPLE_API_KEY is the key's ID, APPLE_API_KEY_PATH the .p8 file.
@@ -76,8 +82,13 @@ jobs:
           BUILD_NUMBER: ${{ github.run_number }}.${{ github.run_attempt }}
         run: |
           export APPLE_API_KEY_PATH="$RUNNER_TEMP/private_keys/AuthKey_$APPLE_API_KEY.p8"
+          version=
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            version="$(scripts/release-version.sh "$GITHUB_REF_NAME")"
+            version="\"version\":\"$version\","
+          fi
           npm run tauri -- ios build --ci --export-method app-store-connect --features apple-push \
-            --config "{\"bundle\":{\"iOS\":{\"bundleVersion\":\"$BUILD_NUMBER\"}}}"
+            --config "{$version\"bundle\":{\"iOS\":{\"bundleVersion\":\"$BUILD_NUMBER\"}}}"
 
       - name: Check the .ipa
         env:
@@ -90,6 +101,10 @@ jobs:
           echo "build $build, aps-environment $push"
           [ "$build" = "$BUILD_NUMBER" ] || { echo "::error::The build number is $build, not $BUILD_NUMBER."; exit 1; }
           [ "$push" = production ] || { echo "::error::The push entitlement is $push, not production."; exit 1; }
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            version="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$app/Info.plist")"
+            [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "::error::The version is $version, not $GITHUB_REF_NAME."; exit 1; }
+          fi
 
       - name: Send it to TestFlight
         if: ${{ inputs.upload }}
